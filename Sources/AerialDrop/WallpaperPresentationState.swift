@@ -76,7 +76,7 @@ struct WallpaperPresentationState: Equatable, Sendable {
             if role == nil {
                 return Self(
                     assignment: assignment,
-                    selection: rawSelectionAssetIDs.contains(wallpaperID) ? .selectedWithUnknownScope : .notSelected
+                    selection: rawSelectionAssetIDs.containsAerialID(wallpaperID) ? .selectedWithUnknownScope : .notSelected
                 )
             }
             return Self(assignment: assignment, selection: .unknown)
@@ -89,14 +89,9 @@ struct WallpaperPresentationState: Equatable, Sendable {
         if role != nil, let pair {
             let normalizedPairSelections = selections.map { selection in
                 switch selection {
-                case .single(let assetID):
-                    return pair.memberAssetIDs.contains(assetID)
-                        ? AerialSelectionRequest.fixedVariant(assetID: assetID)
-                        : selection
-                case .fixedVariant(let assetID):
-                    return pair.memberAssetIDs.contains(assetID)
-                        ? AerialSelectionRequest.fixedVariant(assetID: assetID)
-                        : selection
+                case .single(let assetID), .fixedVariant(let assetID):
+                    guard let memberID = pair.memberID(matching: assetID) else { return selection }
+                    return .fixedVariant(assetID: memberID)
                 case .automatic:
                     return selection
                 }
@@ -117,7 +112,7 @@ struct WallpaperPresentationState: Equatable, Sendable {
                 guard let selection = target.recognizedSelection else { return nil }
                 switch selection {
                 case .single(let assetID), .fixedVariant(let assetID):
-                    return pair.memberAssetIDs.contains(assetID) ? assetID : nil
+                    return pair.memberID(matching: assetID)
                 case .automatic:
                     return nil
                 }

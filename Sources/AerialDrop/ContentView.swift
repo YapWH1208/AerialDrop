@@ -128,7 +128,7 @@ struct ContentView: View {
             presenting: request
         ) { request in
             switch request.kind {
-            case .removeAll(let requiresAcknowledgement):
+            case .removeAll(_, let requiresAcknowledgement):
                 if requiresAcknowledgement {
                     Button("Check Again") { retryRemoveAllPreparation(request) }
                     Button("Open Wallpaper Settings") {
@@ -409,7 +409,7 @@ struct ContentView: View {
 
     private func confirmationTitle(for kind: ConfirmationKind?) -> String {
         switch kind {
-        case .removeAll(let requiresAcknowledgement):
+        case .removeAll(_, let requiresAcknowledgement):
             requiresAcknowledgement
                 ? "Remove without checking which wallpaper is active?"
                 : "Remove every AerialDrop wallpaper?"
@@ -422,7 +422,7 @@ struct ContentView: View {
 
     private func confirmationMessage(for kind: ConfirmationKind?) -> String {
         switch kind {
-        case .removeAll(let requiresAcknowledgement):
+        case .removeAll(_, let requiresAcknowledgement):
             if requiresAcknowledgement {
                 "AerialDrop can’t verify which wallpaper is active. Removing an active wallpaper could leave macOS pointing to missing files. Check again, choose another wallpaper in Wallpaper Settings, or remove anyway."
             } else {
@@ -447,12 +447,12 @@ struct ContentView: View {
         let ids = Set(model.wallpapers.map(\.id))
         switch model.removalReadiness(for: ids) {
         case .verifiedInactive:
-            confirmation = ConfirmationRequest(kind: .removeAll(requiresAcknowledgement: false))
+            confirmation = ConfirmationRequest(kind: .removeAll(confirmedIDs: ids, requiresAcknowledgement: false))
         case .verifiedActive:
             confirmation = nil
             model.reportActiveWallpaperRemovalBlock()
         case .unknown:
-            confirmation = ConfirmationRequest(kind: .removeAll(requiresAcknowledgement: true))
+            confirmation = ConfirmationRequest(kind: .removeAll(confirmedIDs: ids, requiresAcknowledgement: true))
         }
     }
 
@@ -469,8 +469,8 @@ struct ContentView: View {
         guard confirmation?.id == request.id else { return }
         dismissConfirmation(request)
         switch request.kind {
-        case .removeAll:
-            model.removeAll(allowingUnverifiedSelection: allowingUnverifiedSelection)
+        case .removeAll(let ids, _):
+            model.removeAll(confirmedIDs: ids, allowingUnverifiedSelection: allowingUnverifiedSelection)
         case .restore(let info):
             Task { await model.restoreLatestBackup(info) }
         }
@@ -594,7 +594,7 @@ private struct ConfirmationRequest: Identifiable, Equatable {
 }
 
 private enum ConfirmationKind: Equatable {
-    case removeAll(requiresAcknowledgement: Bool)
+    case removeAll(confirmedIDs: Set<String>, requiresAcknowledgement: Bool)
     case restore(ManifestStore.BackupInfo)
 }
 

@@ -283,7 +283,7 @@ private final class ServiceHarness {
 
     func resetProcesses() { actors = [process(.agent, pid: 101), process(.aerials, pid: 102)] }
 
-    func service(capability: @escaping () throws -> Void = {}) -> SystemWallpaperService {
+    func service(store: WallpaperSelectionStore? = nil, capability: @escaping () throws -> Void = {}) -> SystemWallpaperService {
         let controller = WallpaperProcessController(
             inventory: { self.actors },
             launchdAgentPID: { self.actors.first { $0.role == .agent }?.pid ?? 0 },
@@ -300,7 +300,7 @@ private final class ServiceHarness {
                 try await self.asyncOnSettle?()
             }, maximumPolls: 2
         )
-        return SystemWallpaperService(selectionStore: WallpaperSelectionStore(paths: paths), manifestStore: manifest,
+        return SystemWallpaperService(selectionStore: store ?? WallpaperSelectionStore(paths: paths), manifestStore: manifest,
             processController: controller, validateCapability: capability)
     }
 
@@ -316,5 +316,116 @@ private final class ServiceHarness {
             index[key] = selection
         }
         try PropertyListSerialization.data(fromPropertyList: index, format: .binary, options: 0).write(to: paths.selectionStore)
+    }
+}
+
+extension SystemWallpaperServiceTests {
+    func testSingleActivationRejectsForeignUUIDAliasBeforeSelectionWrite() async throws {
+        let h = try ServiceHarness()
+        defer { h.cleanup() }
+        let id = "ABCDE123-ABCD-4321-ABCD-123456ABCDEF"
+        try Data("video".utf8).write(to: h.paths.videoURL(for: id))
+        try Data("preview".utf8).write(to: h.paths.thumbnailURL(for: id))
+        try h.manifest.addWallpaper(id: id, title: "Managed")
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: h.paths.manifest)) as? [String: Any])
+        var assets = try XCTUnwrap(root["assets"] as? [[String: Any]])
+        assets.append(["id": id.lowercased(), "categories": ["foreign"]])
+        root["assets"] = assets
+        root["initialAssetCount"] = assets.count
+        try JSONSerialization.data(withJSONObject: root).write(to: h.paths.manifest)
+        let before = try Data(contentsOf: h.paths.selectionStore)
+        let store = WallpaperSelectionStore(paths: h.paths, afterWrite: { throw CocoaError(.userCancelled) })
+        do {
+            try await h.service(store: store).activateAerial(assetID: id)
+            XCTFail("Expected ambiguous identity to be rejected")
+        } catch {
+            guard case AerialDropError.malformedManifest(let reason) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(reason.contains("unique"))
+        }
+        XCTAssertEqual(try Data(contentsOf: h.paths.selectionStore), before)
+    }
+
+    func testRecheckMediaDisappearsDuringSelectionPreparation() async throws {
+        let h = try ServiceHarness()
+        defer { h.cleanup() }
+        let before = try Data(contentsOf: h.paths.selectionStore)
+        let store = WallpaperSelectionStore(paths: h.paths, beforeCompare: {
+            try FileManager.default.removeItem(at: h.paths.videoURL(for: h.thirdID))
+        }, afterWrite: {
+            // Never run a real system refresh even when the regression is present.
+            throw CocoaError(.userCancelled)
+        })
+        let service = h.service(store: store)
+        do {
+            try await service.activateAerial(assetID: h.thirdID)
+            XCTFail("Expected missing media")
+        } catch {
+            guard case AerialDropError.installedFileMissing(let url) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(url, h.paths.videoURL(for: h.thirdID))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.paths.videoURL(for: h.thirdID).path))
+        XCTAssertFalse(try store.inspectAerialSelections().matches(.single(assetID: h.thirdID)))
+        XCTAssertEqual(try Data(contentsOf: h.paths.selectionStore), before)
+        XCTAssertTrue(h.signaled.isEmpty)
+    }
+
+    func testMediaLossAfterBackupRefusesEveryActivationPath() async throws {
+        enum Mode: CaseIterable { case ordinary, verifiedSingle, automatic, fixed }
+        for mode in Mode.allCases {
+            let h = try ServiceHarness()
+            defer { h.cleanup() }
+            let before = try Data(contentsOf: h.paths.selectionStore)
+            let missingURL = h.paths.videoURL(for: mode == .ordinary || mode == .verifiedSingle ? h.thirdID : h.dayID)
+            let store = WallpaperSelectionStore(paths: h.paths, afterBackup: {
+                try FileManager.default.removeItem(at: missingURL)
+            }, afterWrite: {
+                throw CocoaError(.userCancelled)
+            })
+            let service = h.service(store: store)
+            do {
+                switch mode {
+                case .ordinary: try await service.activateAerial(assetID: h.thirdID)
+                case .verifiedSingle: try await service.activateAerial(.single(assetID: h.thirdID), verifyingPair: nil)
+                case .automatic: try await service.activateAerial(.automatic(groupID: ManifestStore.dayNightSubcategoryID), verifyingPair: h.pair)
+                case .fixed: try await service.activateAerial(.fixedVariant(assetID: h.dayID), verifyingPair: h.pair)
+                }
+                XCTFail("Expected missing media")
+            } catch {
+                guard case AerialDropError.installedFileMissing(let url) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(url, missingURL)
+            }
+            XCTAssertEqual(try Data(contentsOf: h.paths.selectionStore), before)
+            let backups = try FileManager.default.contentsOfDirectory(at: h.paths.selectionBackups, includingPropertiesForKeys: nil)
+            XCTAssertEqual(backups.count, 1)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(backups.first)), before)
+            XCTAssertTrue(h.signaled.isEmpty)
+        }
+    }
+
+    func testRecheckActiveUUIDCaseOnRename() async throws {
+        let h = try ServiceHarness()
+        defer { h.cleanup() }
+        let id = "ABCDE123-ABCD-4321-ABCD-123456ABCDEF"
+        try Data("video".utf8).write(to: h.paths.videoURL(for: id))
+        try Data("preview".utf8).write(to: h.paths.thumbnailURL(for: id))
+        try h.manifest.addWallpaper(id: id, title: "Active")
+        let store = WallpaperSelectionStore(paths: h.paths)
+        try store.apply(assetID: id.lowercased())
+        let read = try XCTUnwrap(store.activeAerialAssetIDs().first)
+        XCTAssertEqual(UUID(uuidString: read), UUID(uuidString: id))
+        try FileManager.default.removeItem(at: h.paths.thumbnailURL(for: id))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(paths: h.paths, manifestStore: h.manifest, catalogueCompatibilityOverride: {},
+                             systemService: h.service(), automaticallyReload: false, preferencesDefaults: defaults)
+        await model.reload()
+        let other = try XCTUnwrap(model.wallpapers.first { $0.id == h.thirdID })
+        model.rename(other, to: "New Name")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.isWorking && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertFalse(model.isWorking, "Rename did not finish")
+        XCTAssertNil(model.activeAlert)
+        XCTAssertTrue(try h.manifest.importedWallpapers().contains { $0.id == id })
     }
 }

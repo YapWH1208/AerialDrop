@@ -16,6 +16,7 @@ struct WallpaperSelectionStore {
     private let fileManager: FileManager
     private let now: () -> Date
     private let beforeCompare: () throws -> Void
+    private let afterBackup: () throws -> Void
     private let afterWrite: () throws -> Void
 
     init(
@@ -23,12 +24,14 @@ struct WallpaperSelectionStore {
         fileManager: FileManager = .default,
         now: @escaping () -> Date = { Date() },
         beforeCompare: @escaping () throws -> Void = {},
+        afterBackup: @escaping () throws -> Void = {},
         afterWrite: @escaping () throws -> Void = {}
     ) {
         self.paths = paths
         self.fileManager = fileManager
         self.now = now
         self.beforeCompare = beforeCompare
+        self.afterBackup = afterBackup
         self.afterWrite = afterWrite
     }
 
@@ -72,7 +75,7 @@ struct WallpaperSelectionStore {
     /// Replaces linked targets while retaining unrelated plist values and the
     /// independent backup/compare-before-write contract.
     @discardableResult
-    func apply(_ selection: AerialSelectionRequest) throws -> Set<String> {
+    func apply(_ selection: AerialSelectionRequest, beforeWrite: () throws -> Void = {}) throws -> Set<String> {
         try validateIdentity(of: selection)
         let originalData = try selectionStoreData()
         let originalRoot = try root(from: originalData)
@@ -85,6 +88,8 @@ struct WallpaperSelectionStore {
         }
 
         _ = try backup(data: originalData)
+        try afterBackup()
+        try beforeWrite()
         guard try selectionStoreData() == originalData else {
             throw AerialDropError.wallpaperSelectionStoreChangedDuringOperation
         }

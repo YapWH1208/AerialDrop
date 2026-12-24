@@ -73,7 +73,9 @@ final class SystemWallpaperService: WallpaperServicing {
         defer { isActivating = false }
         let selection = AerialSelectionRequest.single(assetID: assetID)
         try verifyCatalogue(selection, pair: nil)
-        let requiredSpaceIDs = try selectionStore.apply(assetID: assetID)
+        let requiredSpaceIDs = try selectionStore.apply(selection) {
+            try verifyCatalogue(selection, pair: nil)
+        }
         await bestEffortRefresh()
         try verifyCatalogue(selection, pair: nil)
         try selectionStore.verifyAerialSelection(assetID: assetID, requiringSpaceIDs: requiredSpaceIDs)
@@ -93,7 +95,9 @@ final class SystemWallpaperService: WallpaperServicing {
         if case .fixedVariant = selection { try validateDayNightSupport() }
         try verifyCatalogue(selection, pair: pair)
         try processController.validateCurrentAgent()
-        let requiredSpaceIDs = try selectionStore.apply(selection)
+        let requiredSpaceIDs = try selectionStore.apply(selection) {
+            try verifyCatalogue(selection, pair: pair)
+        }
         let freshAgent = try await processController.restartAndProveFreshAgent()
         for pass in 0..<2 {
             if pass > 0 { try await processController.settle() }

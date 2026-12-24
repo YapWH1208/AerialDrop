@@ -971,6 +971,39 @@ final class ManifestStoreTests: XCTestCase {
 }
 
 extension ManifestStoreTests {
+    func testUppercaseSelectionProtectsLowercaseUUIDAtCommitAndRestore() throws {
+        let id = "abcdef01-2345-4678-abcd-123456abcdef"
+        try installFixtureWallpaper(id: id, title: "Original")
+        let backup = try XCTUnwrap(store.latestBackup())
+        let before = try Data(contentsOf: paths.manifest)
+        var reads = 0
+        XCTAssertThrowsError(try store.removeWallpaper(id: id, protectingActiveAssetIDs: {
+            reads += 1
+            return reads == 1 ? [] : [id.uppercased()]
+        })) { error in
+            guard case AerialDropError.activeWallpaperCannotBeRemoved = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(reads, 2)
+        XCTAssertThrowsError(try store.restoreBackup(backup, protectingActiveAssetIDs: { [id.uppercased()] })) { error in
+            guard case AerialDropError.backupRestoreRejected(let reason) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(reason, AerialDropError.activeWallpaperCannotBeRemovedByRestore.localizedDescription)
+        }
+        XCTAssertEqual(try Data(contentsOf: paths.manifest), before)
+        XCTAssertEqual(try store.importedWallpapers().map(\.id), [id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.videoURL(for: id).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.thumbnailURL(for: id).path))
+    }
+
+    func testLegacySelectionIDsRemainCaseSensitive() throws {
+        try installFixtureWallpaper(id: "Legacy-Case", title: "Legacy")
+        try store.removeAllManaged(protectingActiveAssetIDs: { ["legacy-case"] })
+        XCTAssertTrue(try store.importedWallpapers().isEmpty)
+    }
+
     func testRemoveRejectsForeignChangeDuringBackup() throws {
         try installFixtureWallpaper(id: "B", title: "B")
         var checks = 0

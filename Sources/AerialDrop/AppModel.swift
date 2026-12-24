@@ -207,7 +207,7 @@ final class AppModel {
             if let message = dayNightPairMemberSelectionMessage(for: pair) {
                 return message
             }
-            if activeAerialAssetIDs.contains(ManifestStore.dayNightSubcategoryID) {
+            if activeAerialAssetIDs.containsAerialID(ManifestStore.dayNightSubcategoryID) {
                 return "Day/Night is selected on some targets. Apply again to select Automatic everywhere."
             }
         }
@@ -229,7 +229,7 @@ final class AppModel {
             guard let selection = target.recognizedSelection else { return nil }
             switch selection {
             case .single(let assetID), .fixedVariant(let assetID):
-                return pair.memberAssetIDs.contains(assetID) ? assetID : nil
+                return pair.memberID(matching: assetID)
             case .automatic:
                 return nil
             }
@@ -277,7 +277,7 @@ final class AppModel {
 
     private func dayNightSelectionNeedsAttention(for pair: DayNightWallpaperPair) -> Bool {
         let relatedIDs = pair.memberAssetIDs.union([ManifestStore.dayNightSubcategoryID])
-        guard !activeAerialAssetIDs.isDisjoint(with: relatedIDs) else { return false }
+        guard !activeAerialAssetIDs.isDisjointFromAerialIDs(relatedIDs) else { return false }
         guard let inspection = aerialSelectionInspection, !inspection.targets.isEmpty else { return true }
 
         if inspection.matches(.automatic(groupID: ManifestStore.dayNightSubcategoryID))
@@ -290,7 +290,7 @@ final class AppModel {
             guard let selection = target.recognizedSelection else { return nil }
             switch selection {
             case .single(let assetID), .fixedVariant(let assetID):
-                return pair.memberAssetIDs.contains(assetID) ? assetID : nil
+                return pair.memberID(matching: assetID)
             case .automatic:
                 return nil
             }
@@ -407,7 +407,7 @@ final class AppModel {
     }
 
     var hasActiveManagedWallpaper: Bool {
-        wallpapers.contains { activeAerialAssetIDs.contains($0.id) }
+        wallpapers.contains { activeAerialAssetIDs.containsAerialID($0.id) }
     }
 
     /// Presentation-only selection details. Safety checks continue to use the
@@ -434,7 +434,7 @@ final class AppModel {
               let pending = try? AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults),
               pending.isEmpty else { return false }
         guard registeredDayNightPair?.memberAssetIDs.contains(wallpaper.id) == true else {
-            return activeAerialAssetIDs.contains(wallpaper.id)
+            return activeAerialAssetIDs.containsAerialID(wallpaper.id)
         }
         guard !isSelectionStatusUnknown else { return false }
         return aerialSelectionInspection?.matches(.fixedVariant(assetID: wallpaper.id)) == true
@@ -860,10 +860,11 @@ final class AppModel {
         }
     }
 
-    func removeAll(allowingUnverifiedSelection: Bool = false) {
+    func removeAll(confirmedIDs: Set<String>, allowingUnverifiedSelection: Bool = false) {
         guard !isWorking else { return }
         Task {
             await removeAllWallpapers(
+                confirmedIDs: confirmedIDs,
                 allowingUnverifiedSelection: allowingUnverifiedSelection
             )
         }
@@ -1015,9 +1016,10 @@ final class AppModel {
     }
 
     func removeAllWallpapers(
+        confirmedIDs: Set<String>,
         allowingUnverifiedSelection: Bool = false
     ) async {
-        guard !isWorking else { return }
+        guard !isWorking, !confirmedIDs.isEmpty else { return }
         isWorking = true
         operationLabel = "Removing all AerialDrop wallpapers…"
         let previousPair = try? manifestStore.dayNightPair()
@@ -1026,13 +1028,12 @@ final class AppModel {
             operationLabel = nil
         }
         do {
-            let managedIDs = Set(try manifestStore.importedWallpapers().map(\.id))
             try requireRemovalReadiness(
-                for: managedIDs,
+                for: confirmedIDs,
                 allowingUnverifiedSelection: allowingUnverifiedSelection
             )
             pendingLibraryHighlightID = nil
-            let failures = try manifestStore.removeAllManaged(expectingAssetIDs: managedIDs) {
+            let failures = try manifestStore.removeAllManaged(expectingAssetIDs: confirmedIDs) {
                 try self.removalProtectionIDs(allowingUnverifiedSelection: allowingUnverifiedSelection)
             }
             await systemService.refresh()
@@ -1215,11 +1216,11 @@ final class AppModel {
         var ids = try systemService.activeAerialAssetIDs()
         rawAerialAssetIDs = ids
         let pair = try manifestStore.dayNightPair()
-        if ids.contains(ManifestStore.dayNightSubcategoryID), pair == nil {
+        if ids.containsAerialID(ManifestStore.dayNightSubcategoryID), pair == nil {
             throw AerialDropError.wallpaperSelectionUnknownForRemoval
         }
-        if let pair, ids.contains(ManifestStore.dayNightSubcategoryID)
-            || !ids.isDisjoint(with: pair.memberAssetIDs) {
+        if let pair, ids.containsAerialID(ManifestStore.dayNightSubcategoryID)
+            || !ids.isDisjointFromAerialIDs(pair.memberAssetIDs) {
             ids.formUnion(pair.memberAssetIDs)
         }
         return ids
@@ -1248,7 +1249,7 @@ final class AppModel {
             let pending = try AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
             guard allowingUnverifiedSelection, pending.isEmpty,
                   try manifestStore.dayNightPair() == nil,
-                  !rawAerialAssetIDs.contains(ManifestStore.dayNightSubcategoryID) else { throw error }
+                  !rawAerialAssetIDs.containsAerialID(ManifestStore.dayNightSubcategoryID) else { throw error }
             return []
         }
     }
@@ -1319,7 +1320,7 @@ final class AppModel {
             try refreshActiveSelection()
             isSelectionStatusUnknown = false
             let pending = try AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
-            return activeAerialAssetIDs.union(pending).isDisjoint(with: wallpaperIDs)
+            return activeAerialAssetIDs.union(pending).isDisjointFromAerialIDs(wallpaperIDs)
                 ? .verifiedInactive
                 : .verifiedActive
         } catch {
@@ -1344,7 +1345,7 @@ final class AppModel {
         allowingUnverifiedSelection: Bool
     ) throws {
         let pending = try AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
-        guard pending.isDisjoint(with: wallpaperIDs) else {
+        guard pending.isDisjointFromAerialIDs(wallpaperIDs) else {
             throw AerialDropError.activeWallpaperCannotBeRemoved
         }
         switch removalReadiness(for: wallpaperIDs) {
@@ -1355,8 +1356,8 @@ final class AppModel {
         case .unknown:
             let pair = try manifestStore.dayNightPair()
             guard allowingUnverifiedSelection,
-                  pair?.memberAssetIDs.isDisjoint(with: wallpaperIDs) != false,
-                  !rawAerialAssetIDs.contains(ManifestStore.dayNightSubcategoryID) else {
+                  pair?.memberAssetIDs.isDisjointFromAerialIDs(wallpaperIDs) != false,
+                  !rawAerialAssetIDs.containsAerialID(ManifestStore.dayNightSubcategoryID) else {
                 throw AerialDropError.wallpaperSelectionUnknownForRemoval
             }
         }
