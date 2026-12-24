@@ -929,8 +929,7 @@ final class AppModel {
                 activeAlert = AppAlert(
                     title: "Couldn’t Remove Wallpapers",
                     message: failures.isEmpty ? message : message + "\n\n" + cleanupMessage(failures),
-                    actions: failures.isEmpty ? [.reloadCatalogue, .openWallpaperSettings]
-                        : [.reloadCatalogue, .openStorageFolder, .openWallpaperSettings]
+                    actions: [.reloadCatalogue, .openWallpaperSettings] + cleanupActions(failures)
                 )
             } else {
                 reportCleanupFailures(failures)
@@ -952,12 +951,26 @@ final class AppModel {
         activeAlert = AppAlert(
             title: "Wallpaper Files Remain",
             message: cleanupMessage(failures),
-            actions: [.openStorageFolder]
+            actions: cleanupActions(failures)
         )
     }
 
+    private static let cleanupPreviewLimit = 3
+
+    private func cleanupActions(_ failures: [ManifestStore.MediaCleanupFailure]) -> [AppAlertAction] {
+        guard !failures.isEmpty else { return [] }
+        var actions: [AppAlertAction] = [.openStorageFolder]
+        if failures.count > Self.cleanupPreviewLimit {
+            actions.append(.copyRemainingPaths(failures.map(\.url)))
+        }
+        return actions
+    }
+
     private func cleanupMessage(_ failures: [ManifestStore.MediaCleanupFailure]) -> String {
-        let details = failures.prefix(3).map { "\($0.url.lastPathComponent) — \($0.reason)" }
+        let details = failures.prefix(Self.cleanupPreviewLimit).map { failure in
+            let folder = failure.url.deletingLastPathComponent().lastPathComponent
+            return "\(folder)/\(failure.url.lastPathComponent) — \(failure.reason)"
+        }
         let more = failures.count > details.count ? "\nAnd \(failures.count - details.count) more." : ""
         return "AerialDrop updated the catalogue but couldn’t delete these files. Check the videos and thumbnails folders in Aerial Storage.\n\n"
             + details.joined(separator: "\n") + more
@@ -1457,6 +1470,16 @@ final class AppModel {
             openWallpaperSettings()
         case .openStorageFolder:
             openStorageFolder()
+        case .copyRemainingPaths(let urls):
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if !pasteboard.setString(urls.map(\.path).joined(separator: "\n"), forType: .string) {
+                activeAlert = AppAlert(
+                    title: "Couldn’t Copy File Paths",
+                    message: "Try copying the paths again or open Aerial Storage to check the remaining files.",
+                    actions: [.copyRemainingPaths(urls), .openStorageFolder]
+                )
+            }
         }
     }
 

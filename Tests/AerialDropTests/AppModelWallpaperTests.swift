@@ -2253,6 +2253,28 @@ extension AppModelWallpaperTests {
         }
     }
 
+    func testRemoveAllOffersEveryFailedPathWhenPreviewIsTruncated() async throws {
+        let home = makeTemporaryHome()
+        let paths = WallpaperPaths(homeDirectory: home)
+        let wallpapers = [makeWallpaper(id: "FIRST"), makeWallpaper(id: "SECOND")]
+        try installManagedWallpapers(wallpapers, in: home)
+        let blocked = wallpapers.flatMap { [paths.videoURL(for: $0.id), paths.thumbnailURL(for: $0.id)] }
+        for url in blocked {
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        }
+        let model = makeModel(service: FakeWallpaperService(), home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.removeAllWallpapers()
+
+        let alert = try XCTUnwrap(model.activeAlert)
+        XCTAssertTrue(alert.actions.contains(.copyRemainingPaths(blocked)))
+        XCTAssertTrue(alert.message.contains("videos/FIRST.mov"))
+        XCTAssertTrue(alert.message.contains("thumbnails/FIRST.png"))
+        XCTAssertTrue(alert.message.contains("And 1 more"))
+        XCTAssertTrue(model.wallpapers.isEmpty)
+        XCTAssertNil(model.bulkRemovalRecovery)
+    }
+
     func testRemovalReportsLeftoverMediaWithoutRetryingCommittedEntries() async throws {
         enum Removal { case single, selected, all }
         for operation in [Removal.single, .selected, .all] {
