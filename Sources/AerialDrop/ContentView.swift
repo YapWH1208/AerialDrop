@@ -94,7 +94,7 @@ struct ContentView: View {
         } message: {
             let failureMessage = model.activationFailureMessage
                 ?? "You can retry or choose it in System Settings."
-            Text("AerialDrop kept its imported video and catalogue entry, but could not apply it as wallpaper. \(failureMessage)")
+            Text(failureMessage)
         }
         .onChange(of: model.activeAlert, initial: true) { _, newValue in
             presentedAlert = newValue

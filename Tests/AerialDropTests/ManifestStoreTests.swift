@@ -627,7 +627,7 @@ final class ManifestStoreTests: XCTestCase {
             try FileManager.default.removeItem(at: missingThumbnail
                 ? paths.thumbnailURL(for: "representative") : paths.videoURL(for: "representative"))
 
-            try store.renameWallpaper(id: "survivor", title: "Renamed")
+            try store.renameWallpaper(id: "survivor", title: "Renamed", protectedAssetIDs: { [] })
 
             let after = try json(at: paths.manifest)
             let assets = try XCTUnwrap(after["assets"] as? [[String: Any]])
@@ -967,5 +967,65 @@ final class ManifestStoreTests: XCTestCase {
         let wallpapers = try store.importedWallpapers()
         XCTAssertEqual(wallpapers.first { $0.id == firstID }?.resolution, CGSize(width: 3440, height: 1440))
         XCTAssertEqual(wallpapers.first { $0.id == secondID }?.resolution, CGSize(width: 1920, height: 1080))
+    }
+}
+
+extension ManifestStoreTests {
+    func testRemoveRejectsForeignChangeDuringBackup() throws {
+        try installFixtureWallpaper(id: "B", title: "B")
+        var checks = 0
+        XCTAssertThrowsError(try store.removeWallpaper(id: "B", protectingActiveAssetIDs: {
+            checks += 1
+            if checks == 2 {
+                var other = try self.json(at: self.paths.manifest)
+                other["externalRevision"] = 42
+                try JSONSerialization.data(withJSONObject: other).write(to: self.paths.manifest, options: .atomic)
+            }
+            return []
+        })) { error in
+            guard case AerialDropError.manifestChangedDuringOperation = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(try json(at: paths.manifest)["externalRevision"] as? Int, 42)
+    }
+
+    func testRemovalPreservesActiveWallpaperWithMissingPreview() throws {
+        try installFixtureWallpaper(id: "A", title: "A")
+        try installFixtureWallpaper(id: "B", title: "B")
+        try FileManager.default.removeItem(at: paths.thumbnailURL(for: "A"))
+        try store.removeWallpaper(id: "B", protectingActiveAssetIDs: { ["A"] })
+        XCTAssertEqual(try store.importedWallpapers().map(\.id), ["A"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.videoURL(for: "A").path))
+    }
+
+    func testRemoveAllRejectsNewEntriesAfterSelectionPreflight() throws {
+        try installFixtureWallpaper(id: "A", title: "A")
+        let expected = Set(try store.importedWallpapers().map(\.id))
+        try installFixtureWallpaper(id: "B", title: "B")
+        let current = try Data(contentsOf: paths.manifest)
+        XCTAssertThrowsError(try store.removeAllManaged(expectingAssetIDs: expected)) { error in
+            guard case AerialDropError.manifestChangedDuringOperation = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: paths.manifest), current)
+        try store.validateCurrentManifest()
+    }
+
+    func testRemovalTreatsAlreadyMissingMediaAsClean() throws {
+        try installFixtureWallpaper(id: "A", title: "A")
+        try FileManager.default.removeItem(at: paths.videoURL(for: "A"))
+        XCTAssertTrue(try store.removeWallpaper(id: "A").isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.thumbnailURL(for: "A").path))
+    }
+
+    func testImportKeepsAnActiveEntryWithoutItsThumbnail() throws {
+        try installFixtureWallpaper(id: "A", title: "A")
+        try FileManager.default.removeItem(at: paths.thumbnailURL(for: "A"))
+        try Data("video".utf8).write(to: paths.videoURL(for: "B"))
+        try Data("preview".utf8).write(to: paths.thumbnailURL(for: "B"))
+        try store.addWallpaper(id: "B", title: "B", protectedAssetIDs: { ["A"] })
+        XCTAssertEqual(try store.importedWallpapers().map(\.id), ["A", "B"])
     }
 }

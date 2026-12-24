@@ -695,7 +695,7 @@ final class AppModel {
                     width: Int(encodedSize.width),
                     height: Int(encodedSize.height),
                     requiringCompatibleCatalogue: catalogueCompatibilityOverride == nil,
-                    pendingDayNightAssetIDs: readPendingDayNightAssetIDs
+                    protectedAssetIDs: readNormalizationProtection
                 )
                 manifestInstalled = true
 
@@ -782,7 +782,7 @@ final class AppModel {
             }
             do {
                 try manifestStore.renameWallpaper(
-                    id: wallpaper.id, title: cleanTitle, pendingDayNightAssetIDs: readPendingDayNightAssetIDs
+                    id: wallpaper.id, title: cleanTitle, protectedAssetIDs: readNormalizationProtection
                 )
                 await reload()
             } catch {
@@ -840,7 +840,7 @@ final class AppModel {
             if pendingLibraryHighlightID == wallpaper.id {
                 pendingLibraryHighlightID = nil
             }
-            try manifestStore.removeWallpaper(
+            let failures = try manifestStore.removeWallpaper(
                 id: wallpaper.id,
                 pendingDayNightAssetIDs: readPendingDayNightAssetIDs,
                 protectingActiveAssetIDs: {
@@ -849,6 +849,7 @@ final class AppModel {
             )
             await systemService.refresh()
             await reload()
+            reportCleanupFailures(failures)
         } catch {
             let message = preservePairAfterPartialMutation(previousPair, error: error)
             await reload()
@@ -892,12 +893,13 @@ final class AppModel {
             )
             let initiallyInstalledIDs = ids.intersection(Set(try manifestStore.importedWallpapers().map(\.id)))
             var firstError: Error?
+            var failures: [ManifestStore.MediaCleanupFailure] = []
             var removedCount = 0
             for id in ids.sorted() {
                 let previousPair = try? manifestStore.dayNightPair()
                 do {
                     try requireRemovalReadiness(for: [id], allowingUnverifiedSelection: allowingUnverifiedSelection)
-                    try manifestStore.removeWallpaper(
+                    failures += try manifestStore.removeWallpaper(
                         id: id,
                         pendingDayNightAssetIDs: readPendingDayNightAssetIDs,
                         protectingActiveAssetIDs: {
@@ -926,9 +928,12 @@ final class AppModel {
                 }
                 activeAlert = AppAlert(
                     title: "Couldn’t Remove Wallpapers",
-                    message: message,
-                    actions: [.reloadCatalogue, .openWallpaperSettings]
+                    message: failures.isEmpty ? message : message + "\n\n" + cleanupMessage(failures),
+                    actions: failures.isEmpty ? [.reloadCatalogue, .openWallpaperSettings]
+                        : [.reloadCatalogue, .openStorageFolder, .openWallpaperSettings]
                 )
+            } else {
+                reportCleanupFailures(failures)
             }
         } catch {
             await reload()
@@ -940,6 +945,22 @@ final class AppModel {
                 actions: [.reloadCatalogue, .openWallpaperSettings]
             )
         }
+    }
+
+    private func reportCleanupFailures(_ failures: [ManifestStore.MediaCleanupFailure]) {
+        guard !failures.isEmpty else { return }
+        activeAlert = AppAlert(
+            title: "Wallpaper Files Remain",
+            message: cleanupMessage(failures),
+            actions: [.openStorageFolder]
+        )
+    }
+
+    private func cleanupMessage(_ failures: [ManifestStore.MediaCleanupFailure]) -> String {
+        let details = failures.prefix(3).map { "\($0.url.lastPathComponent) — \($0.reason)" }
+        let more = failures.count > details.count ? "\nAnd \(failures.count - details.count) more." : ""
+        return "AerialDrop updated the catalogue but couldn’t delete these files. Check the videos and thumbnails folders in Aerial Storage.\n\n"
+            + details.joined(separator: "\n") + more
     }
 
     var bulkRemovalRetryWallpapers: [ManagedWallpaper] {
@@ -998,11 +1019,12 @@ final class AppModel {
                 allowingUnverifiedSelection: allowingUnverifiedSelection
             )
             pendingLibraryHighlightID = nil
-            try manifestStore.removeAllManaged(protectingActiveAssetIDs: {
+            let failures = try manifestStore.removeAllManaged(expectingAssetIDs: managedIDs) {
                 try self.removalProtectionIDs(allowingUnverifiedSelection: allowingUnverifiedSelection)
-            })
+            }
             await systemService.refresh()
             await reload()
+            reportCleanupFailures(failures)
         } catch {
             let message = preservePairAfterPartialMutation(previousPair, error: error)
             await reload()
@@ -1196,8 +1218,12 @@ final class AppModel {
         )
     }
 
+    private func readNormalizationProtection() -> Set<String>? {
+        // Unknown selection or pending state keeps incomplete entries during import and rename.
+        try? protectedAerialAssetIDs()
+    }
+
     private func readPendingDayNightAssetIDs() -> Set<String>? {
-        // Unknown protection keeps incomplete entries while allowing a recovery import.
         try? AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
     }
 
@@ -1235,7 +1261,7 @@ final class AppModel {
 
     private func activateSingleWallpaperSafely(_ wallpaper: ManagedWallpaper) async throws {
         try ensureCatalogueCompatibility(repair: true)
-        let pair = try manifestStore.dayNightPair()
+        let pair = try manifestStore.dayNightPair(requiringInstalledAssetIDs: [wallpaper.id])
         let pending: Set<String>?
         let malformedProtection: NSObject?
         do {
@@ -1429,6 +1455,8 @@ final class AppModel {
             Task { await refreshCataloguePreservingContent() }
         case .openWallpaperSettings:
             openWallpaperSettings()
+        case .openStorageFolder:
+            openStorageFolder()
         }
     }
 

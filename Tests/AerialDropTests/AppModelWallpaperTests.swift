@@ -413,10 +413,12 @@ final class AppModelWallpaperTests: XCTestCase {
         }
     }
 
-    func testManualActivationRefreshesTheActiveAerialID() async {
+    func testManualActivationRefreshesTheActiveAerialID() async throws {
         let service = FakeWallpaperService()
-        let model = makeModel(service: service)
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0001")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home)
 
         await model.activateWallpaper(wallpaper)
 
@@ -432,8 +434,10 @@ final class AppModelWallpaperTests: XCTestCase {
         let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
         service.enteredContinuation = enteredContinuation
         service.releaseStream = releaseStream
-        let model = makeModel(service: service)
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0012")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home)
 
         let task = Task { await model.activateWallpaper(wallpaper) }
 
@@ -450,11 +454,13 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertEqual(model.activeAerialAssetIDs, Set([wallpaper.id]))
     }
 
-    func testActivationFailureKeepsExistingActiveStateAndOffersRecovery() async {
+    func testActivationFailureKeepsExistingActiveStateAndOffersRecovery() async throws {
         let service = FakeWallpaperService(activeIDs: ["CURRENT-AERIAL"])
         service.activationError = TestError.activationFailed
-        let model = makeModel(service: service)
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0002")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home)
         await model.reload()
 
         await model.activateWallpaper(wallpaper)
@@ -467,10 +473,12 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertFalse(model.isWorking)
     }
 
-    func testSuccessfulActivationClearsTheRetryTarget() async {
+    func testSuccessfulActivationClearsTheRetryTarget() async throws {
         let service = FakeWallpaperService()
-        let model = makeModel(service: service)
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0003")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home)
         model.activationFailure = wallpaper
 
         await model.activateWallpaper(wallpaper)
@@ -480,10 +488,12 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertEqual(model.activeAerialAssetIDs, Set([wallpaper.id]))
     }
 
-    func testEnabledPostImportSettingActivatesTheNewAerial() async {
+    func testEnabledPostImportSettingActivatesTheNewAerial() async throws {
         let service = FakeWallpaperService()
-        let model = makeModel(service: service, automaticActivationEnabled: { true })
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0004")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home, automaticActivationEnabled: { true })
 
         let result = await model.applyPostImportWallpaperSetting(to: wallpaper)
 
@@ -497,9 +507,12 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertEqual(model.activeAerialAssetIDs, Set([wallpaper.id]))
     }
 
-    func testCompletedImportSetsPendingLibraryHighlight() async {
-        let model = makeModel(service: FakeWallpaperService())
+    func testCompletedImportSetsPendingLibraryHighlight() async throws {
+        let service = FakeWallpaperService()
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0014")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home)
 
         _ = await model.applyPostImportWallpaperSetting(to: wallpaper)
 
@@ -793,11 +806,13 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertEqual(model.activeAerialAssetIDs, Set(["CURRENT-AERIAL"]))
     }
 
-    func testFailedPostImportActivationKeepsTheInstalledWallpaperRecoverable() async {
+    func testFailedPostImportActivationKeepsTheInstalledWallpaperRecoverable() async throws {
         let service = FakeWallpaperService(activeIDs: ["CURRENT-AERIAL"])
         service.activationError = TestError.activationFailed
-        let model = makeModel(service: service, automaticActivationEnabled: { true })
+        let home = makeTemporaryHome()
         let wallpaper = makeWallpaper(id: "C0D3X-0009")
+        try installManagedWallpaper(wallpaper, in: home)
+        let model = makeModel(service: service, home: home, automaticActivationEnabled: { true })
 
         let result = await model.applyPostImportWallpaperSetting(to: wallpaper)
 
@@ -2180,6 +2195,95 @@ private enum TestError: LocalizedError {
             "The simulated wallpaper activation failed."
         case .storeUnreadable:
             "The simulated wallpaper selection store could not be read."
+        }
+    }
+}
+
+extension AppModelWallpaperTests {
+    func testActivationRefusesVideoLostAfterReload() async throws {
+        let home = makeTemporaryHome()
+        try installManagedWallpaper(makeWallpaper(id: UUID().uuidString), in: home)
+        let service = FakeWallpaperService()
+        let model = makeModel(service: service, home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.reload()
+        let loaded = try XCTUnwrap(model.wallpapers.first)
+        try FileManager.default.removeItem(at: loaded.videoURL)
+        await model.activateWallpaper(loaded)
+        XCTAssertTrue(service.activatedAssetIDs.isEmpty)
+        XCTAssertNotNil(model.activationFailure)
+    }
+
+    func testActivationRejectsMissingThumbnailAndRemovedEntryWithRemainingFiles() async throws {
+        let home = makeTemporaryHome()
+        let service = FakeWallpaperService()
+        try installManagedWallpaper(makeWallpaper(id: UUID().uuidString), in: home)
+        let model = makeModel(service: service, home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.reload()
+        let wallpaper = try XCTUnwrap(model.wallpapers.first)
+        try FileManager.default.removeItem(at: wallpaper.thumbnailURL)
+        await model.activateWallpaper(wallpaper)
+        XCTAssertEqual(model.activationFailureMessage,
+                       AerialDropError.installedFileMissing(wallpaper.thumbnailURL).localizedDescription)
+
+        try Data("preview".utf8).write(to: wallpaper.thumbnailURL)
+        try installEmptyManifest(in: home)
+        let result = await model.applyPostImportWallpaperSetting(to: wallpaper, automaticallyActivate: true)
+        XCTAssertEqual(result, .activationFailed)
+        XCTAssertEqual(model.activationFailureMessage, AerialDropError.wallpaperNotFound.localizedDescription)
+        XCTAssertTrue(service.activatedAssetIDs.isEmpty)
+    }
+
+    func testRenameRetainsActiveIncompleteWallpaperAndUnknownSelection() async throws {
+        for unknown in [false, true] {
+            let home = makeTemporaryHome()
+            let active = makeWallpaper(id: "ACTIVE")
+            let other = makeWallpaper(id: "OTHER")
+            try installManagedWallpapers([active, other], in: home)
+            let paths = WallpaperPaths(homeDirectory: home)
+            try FileManager.default.removeItem(at: paths.thumbnailURL(for: active.id))
+            let service = FakeWallpaperService(activeIDs: [active.id])
+            if unknown { service.selectionReadError = TestError.storeUnreadable }
+            let model = makeModel(service: service, home: home, preferencesDefaults: makeSelectionTestDefaults())
+            await model.reload()
+            model.rename(other, to: "Renamed")
+            await waitUntil { !model.isWorking }
+            XCTAssertNil(model.activeAlert)
+            XCTAssertEqual(Set(model.wallpapers.map(\.id)), [active.id, other.id])
+            XCTAssertEqual(model.wallpapers.first { $0.id == other.id }?.title, "Renamed")
+        }
+    }
+
+    func testRemovalReportsLeftoverMediaWithoutRetryingCommittedEntries() async throws {
+        enum Removal { case single, selected, all }
+        for operation in [Removal.single, .selected, .all] {
+            let home = makeTemporaryHome()
+            let paths = WallpaperPaths(homeDirectory: home)
+            let first = makeWallpaper(id: "FIRST")
+            let second = makeWallpaper(id: "SECOND")
+            try installManagedWallpapers([first, second], in: home)
+            let blocked = paths.videoURL(for: first.id)
+            try FileManager.default.removeItem(at: blocked)
+            try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+            let marker = blocked.appending(path: "keep.txt")
+            try Data("keep".utf8).write(to: marker)
+            let service = FakeWallpaperService()
+            let model = makeModel(service: service, home: home, preferencesDefaults: makeSelectionTestDefaults())
+            await model.reload()
+            switch operation {
+            case .single: await model.removeWallpaper(first)
+            case .selected: await model.removeWallpapers([first, second])
+            case .all: await model.removeAllWallpapers()
+            }
+            let alert = try XCTUnwrap(model.activeAlert)
+            XCTAssertEqual(alert.title, "Wallpaper Files Remain")
+            XCTAssertTrue(alert.message.contains(blocked.lastPathComponent))
+            XCTAssertEqual(alert.actions, [.openStorageFolder])
+            XCTAssertEqual(try Data(contentsOf: marker), Data("keep".utf8))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.thumbnailURL(for: first.id).path))
+            XCTAssertEqual(model.wallpapers.map(\.id), operation == .single ? [second.id] : [])
+            XCTAssertEqual(FileManager.default.fileExists(atPath: paths.videoURL(for: second.id).path), operation == .single)
+            XCTAssertEqual(service.refreshCallCount, 1)
+            XCTAssertNil(model.bulkRemovalRecovery)
         }
     }
 }

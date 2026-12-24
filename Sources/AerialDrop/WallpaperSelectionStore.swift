@@ -85,6 +85,9 @@ struct WallpaperSelectionStore {
         }
 
         _ = try backup(data: originalData)
+        guard try selectionStoreData() == originalData else {
+            throw AerialDropError.wallpaperSelectionStoreChangedDuringOperation
+        }
         try candidateData.write(to: paths.selectionStore, options: .atomic)
         try afterWrite()
 

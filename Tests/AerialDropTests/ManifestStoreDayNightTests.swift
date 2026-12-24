@@ -797,7 +797,7 @@ final class ManifestStoreDayNightTests: XCTestCase {
 
         XCTAssertThrowsError(try guardedStore.addWallpaper(
             id: "NEW", title: "New", requiringCompatibleCatalogue: true,
-            pendingDayNightAssetIDs: { pending }
+            protectedAssetIDs: { pending }
         )) { error in
             guard case AerialDropError.activeWallpaperCannotBeRemoved = error else {
                 return XCTFail("Expected activeWallpaperCannotBeRemoved, got \(error)")
@@ -814,7 +814,7 @@ final class ManifestStoreDayNightTests: XCTestCase {
         try Data("video".utf8).write(to: paths.videoURL(for: "NEW"))
         try Data("thumbnail".utf8).write(to: paths.thumbnailURL(for: "NEW"))
 
-        try store.addWallpaper(id: "NEW", title: "New", pendingDayNightAssetIDs: { nil })
+        try store.addWallpaper(id: "NEW", title: "New", protectedAssetIDs: { nil })
 
         let root = try json(at: paths.manifest)
         _ = try managedAsset(id: "PENDING", in: root)
