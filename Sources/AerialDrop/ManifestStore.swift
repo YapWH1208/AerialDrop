@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import CoreFoundation
 
@@ -109,8 +110,8 @@ struct ManifestStore {
         try fileManager.createDirectory(at: paths.backups, withIntermediateDirectories: true)
         let backup = try backupManifest(data: originalData, operation: "compatibility")
         try beforeCompatibilityWrite?()
-        guard try Data(contentsOf: paths.manifest) == originalData,
-              try bundledManifestReader() == bundledData else {
+        guard try bundledManifestReader() == bundledData,
+              try Data(contentsOf: paths.manifest) == originalData else {
             throw AerialDropError.manifestChangedDuringOperation
         }
         do {
@@ -225,14 +226,21 @@ struct ManifestStore {
     /// The pair currently registered in the native Aerial catalogue. Editable
     /// UI draft choices are persisted separately and do not appear here until
     /// the user explicitly applies them.
-    func dayNightPair() throws -> DayNightWallpaperPair? {
-        guard fileManager.fileExists(atPath: paths.manifest.path) else { return nil }
+    func dayNightPair(requiringInstalledAssetIDs requiredIDs: Set<String> = []) throws -> DayNightWallpaperPair? {
+        if requiredIDs.isEmpty, !fileManager.fileExists(atPath: paths.manifest.path) { return nil }
+        try requireManifest()
         let root = try loadRoot(from: Data(contentsOf: paths.manifest))
-        // Pair membership is catalogue metadata. Keep it readable when an
-        // ordinary restored entry has missing media so activation and removal
-        // checks for other wallpapers can still proceed. Pair-role mutations
-        // validate installed files, while activation checks the selected media.
+        // Resolve membership and roles from one snapshot. Only the selected media
+        // must be installed, so unrelated incomplete entries cannot block activation.
         try validateCandidate(root, preservingForeignEntriesFrom: root, fileValidation: .optional)
+        if !requiredIDs.isEmpty {
+            guard try requiredIDs.isSubset(of: managedAssetIDs(in: root)),
+                  let assets = root["assets"] as? [[String: Any]] else {
+                throw AerialDropError.wallpaperNotFound
+            }
+            try requireUniqueAssetIDs(requiredIDs, in: assets)
+            try requireInstalledFiles(for: requiredIDs)
+        }
         return try managedDayNightPair(in: root)
     }
 
@@ -360,12 +368,12 @@ struct ManifestStore {
                 } catch {
                     throw AerialDropError.wallpaperSelectionUnknownForRestore
                 }
-                let removesSelectedAsset = !removedIDs.isDisjoint(with: selectedIDs)
+                let removesSelectedAsset = !removedIDs.isDisjointFromAerialIDs(selectedIDs)
                 let changedPairMemberIDs = (currentPair?.memberAssetIDs ?? [])
                     .union(restoredPair?.memberAssetIDs ?? [])
                 let changesActivePair = changesPair
-                    && (selectedIDs.contains(Self.dayNightSubcategoryID)
-                        || !selectedIDs.isDisjoint(with: changedPairMemberIDs))
+                    && (selectedIDs.containsAerialID(Self.dayNightSubcategoryID)
+                        || !selectedIDs.isDisjointFromAerialIDs(changedPairMemberIDs))
                 guard !removesSelectedAsset, !changesActivePair else {
                     throw AerialDropError.activeWallpaperCannotBeRemovedByRestore
                 }
@@ -411,7 +419,7 @@ struct ManifestStore {
         width: Int = 0,
         height: Int = 0,
         requiringCompatibleCatalogue: Bool = false,
-        pendingDayNightAssetIDs: () -> Set<String>? = { [] }
+        protectedAssetIDs: () -> Set<String>? = { nil }
     ) throws {
         try validateManagedID(id)
         try requireManifest()
@@ -425,7 +433,7 @@ struct ManifestStore {
             operation: "import",
             fileValidation: { preservingIncompletePair ? .optional : .required(except: retainedMissingAssetIDs) },
             requiringInstalledFilesFor: [id],
-            pendingDayNightAssetIDs: pendingDayNightAssetIDs,
+            protectedAssetIDs: protectedAssetIDs,
             requiringCompatibleCatalogue: requiringCompatibleCatalogue
         ) { root in
             guard var assets = root["assets"] as? [[String: Any]] else {
@@ -448,7 +456,7 @@ struct ManifestStore {
                 assets.removeAll { ($0["id"] as? String) == id }
                 assets = try normalizeManagedAssets(
                     assets, preserving: pair,
-                    pendingAssetIDs: pendingDayNightAssetIDs(),
+                    protectedAssetIDs: protectedAssetIDs(),
                     retainedMissingAssetIDs: &retainedMissingAssetIDs
                 )
             }
@@ -521,13 +529,7 @@ struct ManifestStore {
             guard pair.memberAssetIDs.isSubset(of: managedIDs) else {
                 throw AerialDropError.wallpaperNotFound
             }
-            for id in pair.memberAssetIDs {
-                guard assets.filter({ ($0["id"] as? String) == id }).count == 1 else {
-                    throw AerialDropError.malformedManifest(
-                        "Day and Night asset IDs must be unique across the catalogue"
-                    )
-                }
-            }
+            try requireUniqueAssetIDs(pair.memberAssetIDs, in: assets)
             try requireInstalledFiles(for: pair.memberAssetIDs)
 
             if let previousPair, previousPair != pair {
@@ -574,7 +576,7 @@ struct ManifestStore {
     private func requireInstalledFiles(for assetIDs: Set<String>) throws {
         for id in assetIDs {
             for url in [paths.videoURL(for: id), paths.thumbnailURL(for: id)] {
-                guard fileManager.fileExists(atPath: url.path) else {
+                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
                     throw AerialDropError.installedFileMissing(url)
                 }
             }
@@ -584,7 +586,7 @@ struct ManifestStore {
     func renameWallpaper(
         id: String,
         title: String,
-        pendingDayNightAssetIDs: () -> Set<String>? = { [] }
+        protectedAssetIDs: () -> Set<String>? = { nil }
     ) throws {
         try validateManagedID(id)
         try requireManifest()
@@ -594,7 +596,7 @@ struct ManifestStore {
             operation: "rename",
             fileValidation: { .required(except: retainedMissingAssetIDs) },
             requiringInstalledFilesFor: [id],
-            pendingDayNightAssetIDs: pendingDayNightAssetIDs
+            protectedAssetIDs: protectedAssetIDs
         ) { root in
             guard var assets = root["assets"] as? [[String: Any]] else {
                 throw AerialDropError.malformedManifest("missing top-level assets array")
@@ -617,7 +619,7 @@ struct ManifestStore {
 
             let normalized = try normalizeManagedAssets(
                 assets, preserving: pair,
-                pendingAssetIDs: pendingDayNightAssetIDs(),
+                protectedAssetIDs: protectedAssetIDs(),
                 retainedMissingAssetIDs: &retainedMissingAssetIDs
             )
             let remainingIDs = normalized.compactMap { asset -> String? in
@@ -642,11 +644,12 @@ struct ManifestStore {
         }
     }
 
+    @discardableResult
     func removeWallpaper(
         id: String,
         pendingDayNightAssetIDs: () -> Set<String>? = { [] },
         protectingActiveAssetIDs activeIDs: (() throws -> Set<String>)? = nil
-    ) throws {
+    ) throws -> [MediaCleanupFailure] {
         try validateManagedID(id)
         try requireManifest()
 
@@ -664,9 +667,9 @@ struct ManifestStore {
                 throw AerialDropError.wallpaperSelectionUnknownForRemoval
             }
             let protectedIDs = removedPair?.memberAssetIDs ?? [id]
-            let invalidatesSelectedGroup = selectedIDs.contains(Self.dayNightSubcategoryID)
+            let invalidatesSelectedGroup = selectedIDs.containsAerialID(Self.dayNightSubcategoryID)
                 && (removedPair != nil || currentPair == nil)
-            guard !invalidatesSelectedGroup, selectedIDs.isDisjoint(with: protectedIDs) else {
+            guard !invalidatesSelectedGroup, selectedIDs.isDisjointFromAerialIDs(protectedIDs) else {
                 throw AerialDropError.activeWallpaperCannotBeRemoved
             }
         }
@@ -675,7 +678,7 @@ struct ManifestStore {
         try mutateManifest(
             operation: "remove",
             fileValidation: { .required(except: retainedMissingAssetIDs) },
-            pendingDayNightAssetIDs: pendingDayNightAssetIDs,
+            protectedAssetIDs: pendingDayNightAssetIDs,
             commitValidation: verifyActiveSelection
         ) { root in
             guard var assets = root["assets"] as? [[String: Any]] else {
@@ -707,7 +710,8 @@ struct ManifestStore {
             let remainingPair = removedPair == nil ? pair : nil
             assets = try normalizeManagedAssets(
                 assets, preserving: remainingPair,
-                pendingAssetIDs: pendingDayNightAssetIDs(),
+                // An explicit removal must never prune unrelated incomplete entries.
+                protectedAssetIDs: nil,
                 retainedMissingAssetIDs: &retainedMissingAssetIDs
             )
 
@@ -732,18 +736,18 @@ struct ManifestStore {
             root["initialAssetCount"] = assets.count
         }
 
-        try? fileManager.removeItem(at: paths.videoURL(for: id))
-        try? fileManager.removeItem(at: paths.thumbnailURL(for: id))
+        return removeMedia(for: [id])
     }
 
+    @discardableResult
     func removeAllManaged(
+        expectingAssetIDs expectedIDs: Set<String>? = nil,
         protectingActiveAssetIDs activeIDs: (() throws -> Set<String>)? = nil
-    ) throws {
-        let wallpapers = try importedWallpapers()
-        guard !wallpapers.isEmpty else { return }
+    ) throws -> [MediaCleanupFailure] {
+        let removedIDs = try expectedIDs ?? Set(importedWallpapers().map(\.id))
+        guard !removedIDs.isEmpty else { return [] }
 
         try requireManifest()
-        var removedIDs = Set(wallpapers.map(\.id))
         var removesPair = false
         func verifyActiveSelection() throws {
             guard removesPair || activeIDs != nil else { return }
@@ -756,8 +760,8 @@ struct ManifestStore {
             } catch {
                 throw AerialDropError.wallpaperSelectionUnknownForRemoval
             }
-            guard !selectedIDs.contains(Self.dayNightSubcategoryID),
-                  removedIDs.isDisjoint(with: selectedIDs) else {
+            guard !selectedIDs.containsAerialID(Self.dayNightSubcategoryID),
+                  removedIDs.isDisjointFromAerialIDs(selectedIDs) else {
                 throw AerialDropError.activeWallpaperCannotBeRemoved
             }
         }
@@ -774,7 +778,9 @@ struct ManifestStore {
             }
 
             removesPair = try managedDayNightPair(in: root) != nil
-            removedIDs = try managedAssetIDs(in: root)
+            guard try managedAssetIDs(in: root) == removedIDs else {
+                throw AerialDropError.manifestChangedDuringOperation
+            }
             try verifyActiveSelection()
 
             assets.removeAll {
@@ -787,10 +793,28 @@ struct ManifestStore {
             root["initialAssetCount"] = assets.count
         }
 
-        for wallpaper in wallpapers {
-            try? fileManager.removeItem(at: wallpaper.videoURL)
-            try? fileManager.removeItem(at: wallpaper.thumbnailURL)
+        return removeMedia(for: removedIDs)
+    }
+
+    struct MediaCleanupFailure {
+        let url: URL
+        let reason: String
+    }
+
+    /// Only called after a verified catalogue commit. Unlinking a file never
+    /// recursively deletes a directory that happens to have a media filename.
+    private func removeMedia(for ids: Set<String>) -> [MediaCleanupFailure] {
+        var failures: [MediaCleanupFailure] = []
+        for id in ids.sorted() {
+            for url in [paths.videoURL(for: id), paths.thumbnailURL(for: id)] {
+                guard unlink(url.path) != 0 else { continue }
+                let code = errno
+                guard code != ENOENT else { continue }
+                let error = NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+                failures.append(MediaCleanupFailure(url: url, reason: error.localizedDescription))
+            }
         }
+        return failures
     }
 
     private func makeAsset(
@@ -939,16 +963,17 @@ struct ManifestStore {
         fileManager.fileExists(atPath: paths.thumbnailURL(for: id).path)
     }
 
-    /// Keeps the registered pair and any incomplete entry that may still be needed
-    /// for pending Day/Night recovery. Nil protection means its IDs are unknown.
+    /// Only prune incomplete entries known to be inactive and outside pending
+    /// Day/Night recovery. A nil set retains every incomplete entry.
     private func normalizeManagedAssets(
         _ assets: [[String: Any]],
         preserving pair: DayNightWallpaperPair?,
-        pendingAssetIDs: Set<String>?,
+        protectedAssetIDs: Set<String>?,
         retainedMissingAssetIDs: inout Set<String>
     ) throws -> [[String: Any]] {
         let pairAssetIDs = pair?.memberAssetIDs ?? []
         try requireInstalledFiles(for: pairAssetIDs)
+        let protectedIdentities = protectedAssetIDs?.aerialIdentities
         let retained = assets.filter { asset in
             guard ((asset["categories"] as? [String]) ?? []).contains(Self.categoryID) else {
                 return true
@@ -958,7 +983,7 @@ struct ManifestStore {
             if fileManager.fileExists(atPath: paths.videoURL(for: id).path), hasManagedPreview(for: id) {
                 return true
             }
-            if let pendingAssetIDs, !pendingAssetIDs.contains(id) { return false }
+            if let protectedIdentities, !protectedIdentities.contains(id.aerialIdentity) { return false }
             retainedMissingAssetIDs.insert(id)
             return true
         }
@@ -996,7 +1021,7 @@ struct ManifestStore {
         operation: String,
         fileValidation: () -> ManagedFileValidation = { .required() },
         requiringInstalledFilesFor requiredAssetIDs: Set<String> = [],
-        pendingDayNightAssetIDs: () -> Set<String>? = { [] },
+        protectedAssetIDs: () -> Set<String>? = { [] },
         commitValidation: (() throws -> Void)? = nil,
         requiringCompatibleCatalogue: Bool = false,
         mutation: (inout [String: Any]) throws -> Void
@@ -1030,9 +1055,9 @@ struct ManifestStore {
             fileValidation: managedFileValidation
         )
         let removedIDs = try originalManagedIDs.subtracting(managedAssetIDs(in: candidateRoot))
-        func verifyPendingProtection() throws {
+        func verifyRemovalProtection() throws {
             // Protection may have changed since normalization chose which entries to keep.
-            guard removedIDs.isEmpty || pendingDayNightAssetIDs()?.isDisjoint(with: removedIDs) == true else {
+            guard removedIDs.isEmpty || protectedAssetIDs()?.isDisjointFromAerialIDs(removedIDs) == true else {
                 throw AerialDropError.activeWallpaperCannotBeRemoved
             }
         }
@@ -1054,7 +1079,7 @@ struct ManifestStore {
 
         try commitValidation?()
         try checkCompatibilitySnapshot(originalData)
-        try verifyPendingProtection()
+        try verifyRemovalProtection()
         try requireInstalledFiles(for: requiredAssetIDs)
         let backup = try backupManifest(data: originalData, operation: operation)
         // Backup creation takes time. Check the write prerequisites again,
@@ -1062,8 +1087,12 @@ struct ManifestStore {
         do {
             try commitValidation?()
             try checkCompatibilitySnapshot(originalData)
-            try verifyPendingProtection()
+            try verifyRemovalProtection()
             try requireInstalledFiles(for: requiredAssetIDs)
+            // Always compare last, including ordinary writes without a bundled snapshot.
+            guard try Data(contentsOf: paths.manifest) == originalData else {
+                throw AerialDropError.manifestChangedDuringOperation
+            }
         } catch {
             try fileManager.removeItem(at: backup)
             throw error
@@ -1093,7 +1122,7 @@ struct ManifestStore {
         do {
             try commitValidation?()
             try checkCompatibilitySnapshot(candidateData)
-            try verifyPendingProtection()
+            try verifyRemovalProtection()
         } catch {
             do {
                 let latestData = try Data(contentsOf: paths.manifest)
@@ -1425,13 +1454,7 @@ struct ManifestStore {
         }
 
         let pair = DayNightWallpaperPair(dayAssetID: dayID, nightAssetID: nightID)
-        for id in pair.memberAssetIDs {
-            guard assets.filter({ ($0["id"] as? String) == id }).count == 1 else {
-                throw AerialDropError.malformedManifest(
-                    "AerialDrop Day & Night member ID is not unique across the catalogue"
-                )
-            }
-        }
+        try requireUniqueAssetIDs(pair.memberAssetIDs, in: assets)
         for asset in managedAssets where !pair.memberAssetIDs.contains(asset["id"] as? String ?? "") {
             guard asset["variant"] == nil,
                   asset["subcategories"] as? [String] == [Self.subcategoryID] else {
@@ -1466,15 +1489,15 @@ struct ManifestStore {
               let categories = root["categories"] as? [[String: Any]] else { return }
         for asset in assets {
             let isManaged = ((asset["categories"] as? [String]) ?? []).contains(Self.categoryID)
-            if asset["id"] as? String == Self.dayNightSubcategoryID
-                || (!isManaged && ((asset["subcategories"] as? [String]) ?? []).contains(Self.dayNightSubcategoryID)) {
+            if (asset["id"] as? String)?.aerialIdentity == Self.dayNightSubcategoryID
+                || (!isManaged && ((asset["subcategories"] as? [String]) ?? []).contains { $0.aerialIdentity == Self.dayNightSubcategoryID }) {
                 throw AerialDropError.malformedManifest("AerialDrop Day & Night identity collides with a foreign asset")
             }
         }
         for category in categories where (category["id"] as? String) != Self.categoryID {
             let subcategories = (category["subcategories"] as? [[String: Any]]) ?? []
-            if category["id"] as? String == Self.dayNightSubcategoryID
-                || subcategories.contains(where: { ($0["id"] as? String) == Self.dayNightSubcategoryID }) {
+            if (category["id"] as? String)?.aerialIdentity == Self.dayNightSubcategoryID
+                || subcategories.contains(where: { ($0["id"] as? String)?.aerialIdentity == Self.dayNightSubcategoryID }) {
                 throw AerialDropError.malformedManifest("AerialDrop Day & Night identity collides with a foreign category")
             }
         }
@@ -1492,6 +1515,19 @@ struct ManifestStore {
         return number.boolValue
     }
 
+    // Native selection identifies assets by UUID alone, without a category.
+    private func requireUniqueAssetIDs(_ ids: Set<String>, in assets: [[String: Any]]) throws {
+        let required = ids.aerialIdentities
+        var seen = Set<String>()
+        for asset in assets {
+            guard let key = (asset["id"] as? String)?.aerialIdentity, required.contains(key) else { continue }
+            guard seen.insert(key).inserted else {
+                throw AerialDropError.malformedManifest("Selected asset IDs must be unique across the catalogue")
+            }
+        }
+        guard seen == required else { throw AerialDropError.wallpaperNotFound }
+    }
+
     private func validateManagedIDs(in assets: [[String: Any]]) throws {
         var seen = Set<String>()
         for asset in assets where ((asset["categories"] as? [String]) ?? []).contains(Self.categoryID) {
@@ -1499,7 +1535,7 @@ struct ManifestStore {
                 throw AerialDropError.malformedManifest("AerialDrop asset is missing 'id'")
             }
             try validateManagedID(id)
-            guard seen.insert(id).inserted else {
+            guard seen.insert(id.aerialIdentity).inserted else {
                 throw AerialDropError.malformedManifest("AerialDrop asset ID '\(id)' is duplicated")
             }
         }

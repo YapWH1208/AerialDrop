@@ -169,7 +169,7 @@ struct LibraryPane: View {
         .sheet(item: $previewWallpaper) { wallpaper in
             WallpaperPreviewView(
                 wallpaper: wallpaper,
-                isActive: model.activeAerialAssetIDs.contains(wallpaper.id),
+                isActive: model.activeAerialAssetIDs.containsAerialID(wallpaper.id),
                 isAlreadySelected: model.isWallpaperAlreadySelected(wallpaper),
                 isSelectionStatusUnknown: model.isSelectionStatusUnknown,
                 presentationState: model.wallpaperPresentationState(for: wallpaper),
@@ -365,7 +365,7 @@ struct LibraryPane: View {
         !model.isWorking
             && (
                 model.isSelectionStatusUnknown
-                    || !selectedWallpapers.contains { model.activeAerialAssetIDs.contains($0.id) }
+                    || !selectedWallpapers.contains { model.activeAerialAssetIDs.containsAerialID($0.id) }
             )
     }
 
@@ -376,7 +376,7 @@ struct LibraryPane: View {
         if model.isSelectionStatusUnknown {
             return "Check the active wallpaper before removing the selected wallpapers"
         }
-        if selectedWallpapers.contains(where: { model.activeAerialAssetIDs.contains($0.id) }) {
+        if selectedWallpapers.contains(where: { model.activeAerialAssetIDs.containsAerialID($0.id) }) {
             return "One of the selected wallpapers is currently active — choose a different wallpaper first"
         }
         return "Remove the selected wallpapers"
@@ -486,7 +486,7 @@ struct LibraryPane: View {
                 WallpaperCard(
                     wallpaper: wallpaper,
                     isSelected: selectedIDs.contains(wallpaper.id),
-                    isActive: model.activeAerialAssetIDs.contains(wallpaper.id),
+                    isActive: model.activeAerialAssetIDs.containsAerialID(wallpaper.id),
                     isAlreadySelected: model.isWallpaperAlreadySelected(wallpaper),
                     isSelectionStatusUnknown: model.isSelectionStatusUnknown,
                     presentationState: model.wallpaperPresentationState(for: wallpaper),

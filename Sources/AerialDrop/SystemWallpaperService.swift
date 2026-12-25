@@ -71,8 +71,13 @@ final class SystemWallpaperService: WallpaperServicing {
         guard !isActivating else { throw AerialDropError.wallpaperActivationInProgress }
         isActivating = true
         defer { isActivating = false }
-        let requiredSpaceIDs = try selectionStore.apply(assetID: assetID)
+        let selection = AerialSelectionRequest.single(assetID: assetID)
+        try verifyCatalogue(selection, pair: nil)
+        let requiredSpaceIDs = try selectionStore.apply(selection) {
+            try verifyCatalogue(selection, pair: nil)
+        }
         await bestEffortRefresh()
+        try verifyCatalogue(selection, pair: nil)
         try selectionStore.verifyAerialSelection(assetID: assetID, requiringSpaceIDs: requiredSpaceIDs)
     }
 
@@ -90,7 +95,9 @@ final class SystemWallpaperService: WallpaperServicing {
         if case .fixedVariant = selection { try validateDayNightSupport() }
         try verifyCatalogue(selection, pair: pair)
         try processController.validateCurrentAgent()
-        let requiredSpaceIDs = try selectionStore.apply(selection)
+        let requiredSpaceIDs = try selectionStore.apply(selection) {
+            try verifyCatalogue(selection, pair: pair)
+        }
         let freshAgent = try await processController.restartAndProveFreshAgent()
         for pass in 0..<2 {
             if pass > 0 { try await processController.settle() }
@@ -103,32 +110,26 @@ final class SystemWallpaperService: WallpaperServicing {
     }
 
     private func verifyCatalogue(_ selection: AerialSelectionRequest, pair: DayNightWallpaperPair?) throws {
-        try manifestStore.validateCurrentManifest(requireManagedFiles: false)
+        let registeredPair = try manifestStore.dayNightPair(
+            requiringInstalledAssetIDs: pair?.memberAssetIDs ?? [selection.assetID]
+        )
         switch selection {
         case .automatic(let groupID):
             guard groupID == ManifestStore.dayNightSubcategoryID, let pair,
-                  try manifestStore.dayNightPair() == pair else {
+                  registeredPair == pair else {
                 throw AerialDropError.dayNightUnavailable("The Day/Night videos changed. Check both choices and apply again.")
             }
         case .fixedVariant(let assetID):
-            guard let pair, pair.memberAssetIDs.contains(assetID), try manifestStore.dayNightPair() == pair else {
+            guard let pair, pair.memberAssetIDs.contains(assetID), registeredPair == pair else {
                 throw AerialDropError.dayNightUnavailable("The Day/Night videos changed. Check the Library and apply again.")
             }
         case .single(let assetID):
             guard pair == nil else {
                 throw AerialDropError.dayNightUnavailable("A single wallpaper cannot use a Day/Night role mapping.")
             }
-            guard try manifestStore.dayNightPair()?.memberAssetIDs.contains(assetID) != true else {
+            guard registeredPair?.memberAssetIDs.contains(assetID) != true else {
                 throw AerialDropError.dayNightUnavailable("This wallpaper belongs to the Day/Night pair. Apply its Day or Night variant instead.")
             }
-        }
-        let assets = try manifestStore.importedWallpapers()
-        let requiredIDs = pair?.memberAssetIDs ?? [selection.assetID]
-        let members = assets.filter { requiredIDs.contains($0.id) }
-        guard Set(members.map(\.id)) == requiredIDs else { throw AerialDropError.wallpaperNotFound }
-        for member in members {
-            guard member.videoExists else { throw AerialDropError.installedFileMissing(member.videoURL) }
-            guard member.thumbnailExists else { throw AerialDropError.installedFileMissing(member.thumbnailURL) }
         }
     }
 

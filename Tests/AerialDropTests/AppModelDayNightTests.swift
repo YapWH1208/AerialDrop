@@ -489,7 +489,8 @@ final class AppModelDayNightTests: XCTestCase {
         let h = try DayNightModelHarness()
         defer { h.cleanup() }
         try h.store.configureDayNightPair(h.pair)
-        for selected in [ManifestStore.dayNightSubcategoryID, h.dayID, h.nightID] {
+        for selected in [ManifestStore.dayNightSubcategoryID, h.dayID, h.nightID,
+                         ManifestStore.dayNightSubcategoryID.lowercased(), h.nightID.lowercased()] {
             h.service.activeIDs = [selected]
             await h.model.reload()
             XCTAssertEqual(h.model.removalReadiness(for: h.pair.memberAssetIDs), .verifiedActive)
@@ -508,7 +509,7 @@ final class AppModelDayNightTests: XCTestCase {
         await h.model.reload()
         let before = try Data(contentsOf: h.paths.manifest)
         await h.model.removeWallpaper(h.wallpaper(h.dayID), allowingUnverifiedSelection: true)
-        await h.model.removeAllWallpapers(allowingUnverifiedSelection: true)
+        await h.model.removeAllWallpapers(confirmedIDs: Set(h.model.wallpapers.map(\.id)), allowingUnverifiedSelection: true)
         XCTAssertEqual(try Data(contentsOf: h.paths.manifest), before)
         XCTAssertTrue(FileManager.default.fileExists(atPath: h.paths.videoURL(for: h.dayID).path))
     }
@@ -721,7 +722,7 @@ final class AppModelDayNightTests: XCTestCase {
         await h.model.reload()
         let before = try Data(contentsOf: h.paths.manifest)
         await h.model.removeWallpaper(h.wallpaper(h.dayID), allowingUnverifiedSelection: true)
-        await h.model.removeAllWallpapers(allowingUnverifiedSelection: true)
+        await h.model.removeAllWallpapers(confirmedIDs: Set(h.model.wallpapers.map(\.id)), allowingUnverifiedSelection: true)
         XCTAssertEqual(try Data(contentsOf: h.paths.manifest), before)
         XCTAssertTrue(h.model.isSelectionStatusUnknown)
     }

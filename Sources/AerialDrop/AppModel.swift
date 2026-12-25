@@ -207,7 +207,7 @@ final class AppModel {
             if let message = dayNightPairMemberSelectionMessage(for: pair) {
                 return message
             }
-            if activeAerialAssetIDs.contains(ManifestStore.dayNightSubcategoryID) {
+            if activeAerialAssetIDs.containsAerialID(ManifestStore.dayNightSubcategoryID) {
                 return "Day/Night is selected on some targets. Apply again to select Automatic everywhere."
             }
         }
@@ -229,7 +229,7 @@ final class AppModel {
             guard let selection = target.recognizedSelection else { return nil }
             switch selection {
             case .single(let assetID), .fixedVariant(let assetID):
-                return pair.memberAssetIDs.contains(assetID) ? assetID : nil
+                return pair.memberID(matching: assetID)
             case .automatic:
                 return nil
             }
@@ -277,7 +277,7 @@ final class AppModel {
 
     private func dayNightSelectionNeedsAttention(for pair: DayNightWallpaperPair) -> Bool {
         let relatedIDs = pair.memberAssetIDs.union([ManifestStore.dayNightSubcategoryID])
-        guard !activeAerialAssetIDs.isDisjoint(with: relatedIDs) else { return false }
+        guard !activeAerialAssetIDs.isDisjointFromAerialIDs(relatedIDs) else { return false }
         guard let inspection = aerialSelectionInspection, !inspection.targets.isEmpty else { return true }
 
         if inspection.matches(.automatic(groupID: ManifestStore.dayNightSubcategoryID))
@@ -290,7 +290,7 @@ final class AppModel {
             guard let selection = target.recognizedSelection else { return nil }
             switch selection {
             case .single(let assetID), .fixedVariant(let assetID):
-                return pair.memberAssetIDs.contains(assetID) ? assetID : nil
+                return pair.memberID(matching: assetID)
             case .automatic:
                 return nil
             }
@@ -407,7 +407,7 @@ final class AppModel {
     }
 
     var hasActiveManagedWallpaper: Bool {
-        wallpapers.contains { activeAerialAssetIDs.contains($0.id) }
+        wallpapers.contains { activeAerialAssetIDs.containsAerialID($0.id) }
     }
 
     /// Presentation-only selection details. Safety checks continue to use the
@@ -434,7 +434,7 @@ final class AppModel {
               let pending = try? AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults),
               pending.isEmpty else { return false }
         guard registeredDayNightPair?.memberAssetIDs.contains(wallpaper.id) == true else {
-            return activeAerialAssetIDs.contains(wallpaper.id)
+            return activeAerialAssetIDs.containsAerialID(wallpaper.id)
         }
         guard !isSelectionStatusUnknown else { return false }
         return aerialSelectionInspection?.matches(.fixedVariant(assetID: wallpaper.id)) == true
@@ -695,7 +695,7 @@ final class AppModel {
                     width: Int(encodedSize.width),
                     height: Int(encodedSize.height),
                     requiringCompatibleCatalogue: catalogueCompatibilityOverride == nil,
-                    pendingDayNightAssetIDs: readPendingDayNightAssetIDs
+                    protectedAssetIDs: readNormalizationProtection
                 )
                 manifestInstalled = true
 
@@ -782,7 +782,7 @@ final class AppModel {
             }
             do {
                 try manifestStore.renameWallpaper(
-                    id: wallpaper.id, title: cleanTitle, pendingDayNightAssetIDs: readPendingDayNightAssetIDs
+                    id: wallpaper.id, title: cleanTitle, protectedAssetIDs: readNormalizationProtection
                 )
                 await reload()
             } catch {
@@ -840,7 +840,7 @@ final class AppModel {
             if pendingLibraryHighlightID == wallpaper.id {
                 pendingLibraryHighlightID = nil
             }
-            try manifestStore.removeWallpaper(
+            let failures = try manifestStore.removeWallpaper(
                 id: wallpaper.id,
                 pendingDayNightAssetIDs: readPendingDayNightAssetIDs,
                 protectingActiveAssetIDs: {
@@ -849,6 +849,7 @@ final class AppModel {
             )
             await systemService.refresh()
             await reload()
+            reportCleanupFailures(failures)
         } catch {
             let message = preservePairAfterPartialMutation(previousPair, error: error)
             await reload()
@@ -859,10 +860,11 @@ final class AppModel {
         }
     }
 
-    func removeAll(allowingUnverifiedSelection: Bool = false) {
+    func removeAll(confirmedIDs: Set<String>, allowingUnverifiedSelection: Bool = false) {
         guard !isWorking else { return }
         Task {
             await removeAllWallpapers(
+                confirmedIDs: confirmedIDs,
                 allowingUnverifiedSelection: allowingUnverifiedSelection
             )
         }
@@ -892,12 +894,13 @@ final class AppModel {
             )
             let initiallyInstalledIDs = ids.intersection(Set(try manifestStore.importedWallpapers().map(\.id)))
             var firstError: Error?
+            var failures: [ManifestStore.MediaCleanupFailure] = []
             var removedCount = 0
             for id in ids.sorted() {
                 let previousPair = try? manifestStore.dayNightPair()
                 do {
                     try requireRemovalReadiness(for: [id], allowingUnverifiedSelection: allowingUnverifiedSelection)
-                    try manifestStore.removeWallpaper(
+                    failures += try manifestStore.removeWallpaper(
                         id: id,
                         pendingDayNightAssetIDs: readPendingDayNightAssetIDs,
                         protectingActiveAssetIDs: {
@@ -926,9 +929,11 @@ final class AppModel {
                 }
                 activeAlert = AppAlert(
                     title: "Couldn’t Remove Wallpapers",
-                    message: message,
-                    actions: [.reloadCatalogue, .openWallpaperSettings]
+                    message: failures.isEmpty ? message : message + "\n\n" + cleanupMessage(failures),
+                    actions: [.reloadCatalogue, .openWallpaperSettings] + cleanupActions(failures)
                 )
+            } else {
+                reportCleanupFailures(failures)
             }
         } catch {
             await reload()
@@ -940,6 +945,36 @@ final class AppModel {
                 actions: [.reloadCatalogue, .openWallpaperSettings]
             )
         }
+    }
+
+    private func reportCleanupFailures(_ failures: [ManifestStore.MediaCleanupFailure]) {
+        guard !failures.isEmpty else { return }
+        activeAlert = AppAlert(
+            title: "Wallpaper Files Remain",
+            message: cleanupMessage(failures),
+            actions: cleanupActions(failures)
+        )
+    }
+
+    private static let cleanupPreviewLimit = 3
+
+    private func cleanupActions(_ failures: [ManifestStore.MediaCleanupFailure]) -> [AppAlertAction] {
+        guard !failures.isEmpty else { return [] }
+        var actions: [AppAlertAction] = [.openStorageFolder]
+        if failures.count > Self.cleanupPreviewLimit {
+            actions.append(.copyRemainingPaths(failures.map(\.url)))
+        }
+        return actions
+    }
+
+    private func cleanupMessage(_ failures: [ManifestStore.MediaCleanupFailure]) -> String {
+        let details = failures.prefix(Self.cleanupPreviewLimit).map { failure in
+            let folder = failure.url.deletingLastPathComponent().lastPathComponent
+            return "\(folder)/\(failure.url.lastPathComponent) — \(failure.reason)"
+        }
+        let more = failures.count > details.count ? "\nAnd \(failures.count - details.count) more." : ""
+        return "AerialDrop updated the catalogue but couldn’t delete these files. Check the videos and thumbnails folders in Aerial Storage.\n\n"
+            + details.joined(separator: "\n") + more
     }
 
     var bulkRemovalRetryWallpapers: [ManagedWallpaper] {
@@ -981,9 +1016,10 @@ final class AppModel {
     }
 
     func removeAllWallpapers(
+        confirmedIDs: Set<String>,
         allowingUnverifiedSelection: Bool = false
     ) async {
-        guard !isWorking else { return }
+        guard !isWorking, !confirmedIDs.isEmpty else { return }
         isWorking = true
         operationLabel = "Removing all AerialDrop wallpapers…"
         let previousPair = try? manifestStore.dayNightPair()
@@ -992,17 +1028,17 @@ final class AppModel {
             operationLabel = nil
         }
         do {
-            let managedIDs = Set(try manifestStore.importedWallpapers().map(\.id))
             try requireRemovalReadiness(
-                for: managedIDs,
+                for: confirmedIDs,
                 allowingUnverifiedSelection: allowingUnverifiedSelection
             )
             pendingLibraryHighlightID = nil
-            try manifestStore.removeAllManaged(protectingActiveAssetIDs: {
+            let failures = try manifestStore.removeAllManaged(expectingAssetIDs: confirmedIDs) {
                 try self.removalProtectionIDs(allowingUnverifiedSelection: allowingUnverifiedSelection)
-            })
+            }
             await systemService.refresh()
             await reload()
+            reportCleanupFailures(failures)
         } catch {
             let message = preservePairAfterPartialMutation(previousPair, error: error)
             await reload()
@@ -1180,11 +1216,11 @@ final class AppModel {
         var ids = try systemService.activeAerialAssetIDs()
         rawAerialAssetIDs = ids
         let pair = try manifestStore.dayNightPair()
-        if ids.contains(ManifestStore.dayNightSubcategoryID), pair == nil {
+        if ids.containsAerialID(ManifestStore.dayNightSubcategoryID), pair == nil {
             throw AerialDropError.wallpaperSelectionUnknownForRemoval
         }
-        if let pair, ids.contains(ManifestStore.dayNightSubcategoryID)
-            || !ids.isDisjoint(with: pair.memberAssetIDs) {
+        if let pair, ids.containsAerialID(ManifestStore.dayNightSubcategoryID)
+            || !ids.isDisjointFromAerialIDs(pair.memberAssetIDs) {
             ids.formUnion(pair.memberAssetIDs)
         }
         return ids
@@ -1196,8 +1232,12 @@ final class AppModel {
         )
     }
 
+    private func readNormalizationProtection() -> Set<String>? {
+        // Unknown selection or pending state keeps incomplete entries during import and rename.
+        try? protectedAerialAssetIDs()
+    }
+
     private func readPendingDayNightAssetIDs() -> Set<String>? {
-        // Unknown protection keeps incomplete entries while allowing a recovery import.
         try? AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
     }
 
@@ -1209,7 +1249,7 @@ final class AppModel {
             let pending = try AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
             guard allowingUnverifiedSelection, pending.isEmpty,
                   try manifestStore.dayNightPair() == nil,
-                  !rawAerialAssetIDs.contains(ManifestStore.dayNightSubcategoryID) else { throw error }
+                  !rawAerialAssetIDs.containsAerialID(ManifestStore.dayNightSubcategoryID) else { throw error }
             return []
         }
     }
@@ -1235,7 +1275,7 @@ final class AppModel {
 
     private func activateSingleWallpaperSafely(_ wallpaper: ManagedWallpaper) async throws {
         try ensureCatalogueCompatibility(repair: true)
-        let pair = try manifestStore.dayNightPair()
+        let pair = try manifestStore.dayNightPair(requiringInstalledAssetIDs: [wallpaper.id])
         let pending: Set<String>?
         let malformedProtection: NSObject?
         do {
@@ -1280,7 +1320,7 @@ final class AppModel {
             try refreshActiveSelection()
             isSelectionStatusUnknown = false
             let pending = try AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
-            return activeAerialAssetIDs.union(pending).isDisjoint(with: wallpaperIDs)
+            return activeAerialAssetIDs.union(pending).isDisjointFromAerialIDs(wallpaperIDs)
                 ? .verifiedInactive
                 : .verifiedActive
         } catch {
@@ -1305,7 +1345,7 @@ final class AppModel {
         allowingUnverifiedSelection: Bool
     ) throws {
         let pending = try AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults)
-        guard pending.isDisjoint(with: wallpaperIDs) else {
+        guard pending.isDisjointFromAerialIDs(wallpaperIDs) else {
             throw AerialDropError.activeWallpaperCannotBeRemoved
         }
         switch removalReadiness(for: wallpaperIDs) {
@@ -1316,8 +1356,8 @@ final class AppModel {
         case .unknown:
             let pair = try manifestStore.dayNightPair()
             guard allowingUnverifiedSelection,
-                  pair?.memberAssetIDs.isDisjoint(with: wallpaperIDs) != false,
-                  !rawAerialAssetIDs.contains(ManifestStore.dayNightSubcategoryID) else {
+                  pair?.memberAssetIDs.isDisjointFromAerialIDs(wallpaperIDs) != false,
+                  !rawAerialAssetIDs.containsAerialID(ManifestStore.dayNightSubcategoryID) else {
                 throw AerialDropError.wallpaperSelectionUnknownForRemoval
             }
         }
@@ -1429,6 +1469,18 @@ final class AppModel {
             Task { await refreshCataloguePreservingContent() }
         case .openWallpaperSettings:
             openWallpaperSettings()
+        case .openStorageFolder:
+            openStorageFolder()
+        case .copyRemainingPaths(let urls):
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if !pasteboard.setString(urls.map(\.path).joined(separator: "\n"), forType: .string) {
+                activeAlert = AppAlert(
+                    title: "Couldn’t Copy File Paths",
+                    message: "Try copying the paths again or open Aerial Storage to check the remaining files.",
+                    actions: [.copyRemainingPaths(urls), .openStorageFolder]
+                )
+            }
         }
     }
 

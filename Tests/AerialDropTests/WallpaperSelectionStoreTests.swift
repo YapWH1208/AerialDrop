@@ -696,3 +696,24 @@ final class WallpaperSelectionStoreTests: XCTestCase {
         }
     }
 }
+
+extension WallpaperSelectionStoreTests {
+    func testApplyRefusesConcurrentStoreChangesDuringBackup() throws {
+        let originalData = try Data(contentsOf: paths.selectionStore)
+        var changed = try propertyListRoot(at: paths.selectionStore)
+        changed["externalRevision"] = 42
+        let externalData = try propertyListData(changed)
+        let store = WallpaperSelectionStore(paths: paths, afterBackup: {
+            try externalData.write(to: self.paths.selectionStore, options: .atomic)
+        })
+        XCTAssertThrowsError(try store.apply(assetID: targetID)) { error in
+            guard case AerialDropError.wallpaperSelectionStoreChangedDuringOperation = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(try propertyListRoot(at: paths.selectionStore)["externalRevision"] as? Int, 42)
+        let backups = try FileManager.default.contentsOfDirectory(at: paths.selectionBackups, includingPropertiesForKeys: nil)
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(backups.first)), originalData)
+    }
+}

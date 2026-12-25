@@ -55,6 +55,8 @@ enum AppAlertAction: Identifiable, Equatable {
     case retryRestore(ManifestStore.BackupInfo)
     case reloadCatalogue
     case openWallpaperSettings
+    case openStorageFolder
+    case copyRemainingPaths([URL])
 
     var id: String {
         switch self {
@@ -62,6 +64,8 @@ enum AppAlertAction: Identifiable, Equatable {
         case .retryRestore: "retry-restore"
         case .reloadCatalogue: "reload-catalogue"
         case .openWallpaperSettings: "open-wallpaper-settings"
+        case .openStorageFolder: "open-storage-folder"
+        case .copyRemainingPaths: "copy-remaining-paths"
         }
     }
 
@@ -70,6 +74,8 @@ enum AppAlertAction: Identifiable, Equatable {
         case .retryDayNight, .retryRestore: "Try Again"
         case .reloadCatalogue: "Reload Catalogue"
         case .openWallpaperSettings: "Open Wallpaper Settings"
+        case .openStorageFolder: "Open Aerial Storage Folder"
+        case .copyRemainingPaths: "Copy All Remaining Paths"
         }
     }
 }
