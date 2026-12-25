@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.1.13
+
+- Recheck the wallpaper catalogue, selection and media before applying changes to avoid overwriting concurrent edits.
+- Protect active wallpapers and limit Remove All to the wallpapers you confirmed.
+- Show the paths of any video or thumbnail files left behind after removal.
+
 ## 1.1.12
 
 - Enable Day/Night on the observed `313.1.14.401` Aerial extension build and avoid confusing the Wallpaper Settings process with WallpaperAgent.

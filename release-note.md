@@ -26,6 +26,12 @@ the page automatically.
 
 ## Unreleased
 
+## 1.1.13
+
+### Safer wallpaper removal
+
+Remove All only removes wallpapers you confirmed. If cleanup leaves files behind, AerialDrop shows their paths.
+
 ## 1.1.12
 
 ### Day/Night recovery and compatibility
