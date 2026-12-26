@@ -8,6 +8,14 @@ enum CatalogueCompatibilityStatus: Equatable {
     case current
     case repairAvailable
     case unavailable(String)
+
+    var issueMessage: String? {
+        switch self {
+        case .current: nil
+        case .repairAvailable: CatalogueRepairNeeded.required.localizedDescription
+        case .unavailable(let message): message
+        }
+    }
 }
 
 @MainActor
@@ -62,9 +70,14 @@ final class AppModel {
     private var selectionVersion = 0
     private var importTask: Task<Void, Never>?
     private var importGeneration = 0
-    /// A write may have completed even when final verification threw. Only a
-    /// successful catalogue read can decide whether this draft is retryable.
-    private var unverifiedImportID: String?
+    /// Even a verified write can be superseded during the system refresh.
+    /// Keep the draft and activation result until the Library confirms the entry.
+    private struct PendingImport {
+        let id: String
+        let result: ImportActivationResult
+        var activationError: Error?
+    }
+    private var pendingImport: PendingImport?
     private var encodeStartedAt: Date?
 
     private let paths: WallpaperPaths
@@ -398,7 +411,7 @@ final class AppModel {
     }
 
     var canImport: Bool {
-        catalogueState == .ready && !isWorking && unverifiedImportID == nil && importReadiness == .ready
+        catalogueState == .ready && !isWorking && pendingImport == nil && importReadiness == .ready
     }
 
     /// The current reason Import cannot run, for inline display next to the
@@ -501,7 +514,7 @@ final class AppModel {
     }
 
     func chooseVideo(_ url: URL) {
-        guard !isWorking, unverifiedImportID == nil else { return }
+        guard !isWorking, pendingImport == nil else { return }
         selectionVersion += 1
         let version = selectionVersion
         // Always follow the chosen file: a name left over from a previously
@@ -631,7 +644,7 @@ final class AppModel {
     }
 
     func importSelectedVideo(automaticallyActivate: Bool? = nil) {
-        guard !isWorking, catalogueState == .ready, unverifiedImportID == nil,
+        guard !isWorking, catalogueState == .ready, pendingImport == nil,
               !isPreparingSelectedVideo, sourcePreparationError == nil,
               isSelectedVideoValid, let source = selectedVideo else { return }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -664,6 +677,7 @@ final class AppModel {
         stage = .validating
         importProgress = 0
         importOutcome = nil
+        pendingLibraryHighlightID = nil
         encodeStartedAt = nil
         operationLabel = nil
         showingFileImporter = false
@@ -746,10 +760,7 @@ final class AppModel {
                 // Preserve both files. Never repeat a write or activate
                 // the desktop automatically after interrupted verification.
                 guard generation == importGeneration else { return }
-                unverifiedImportID = id
-                stage = .idle
-                importProgress = 0
-                await reload()
+                await verifyImport(PendingImport(id: id, result: .recovered))
                 return
             } catch {
                 try? FileManager.default.removeItem(at: videoDestination)
@@ -776,10 +787,14 @@ final class AppModel {
                 ),
                 automaticallyActivate: shouldActivate
             )
-
-            guard generation == importGeneration else { return }
-            finishImportDraft()
         }
+    }
+
+    private func verifyImport(_ pending: PendingImport) async {
+        pendingImport = pending
+        stage = .idle
+        importProgress = 0
+        await reload()
     }
 
     private func finishImportDraft() {
@@ -795,19 +810,38 @@ final class AppModel {
     /// Called only with a freshly read catalogue. A failed read must keep both
     /// the draft and any previous completion available for the next check.
     private func reconcileImport() {
-        if let id = unverifiedImportID {
-            unverifiedImportID = nil
-            guard let saved = wallpapers.first(where: { $0.id.aerialIdentity == id.aerialIdentity }) else {
+        if let pending = pendingImport {
+            pendingImport = nil
+            dismissActivationFailure()
+            guard let saved = wallpapers.first(where: { $0.id.aerialIdentity == pending.id.aerialIdentity }) else {
                 activeAlert = AppAlert(
                     title: "Import Not Found in Library",
-                    message: "The catalogue no longer contains this import. The files and safety backup were kept. You can retry the import."
+                    message: "The catalogue no longer contains this import. Your settings are still here. You can retry the import."
                 )
                 return
             }
-            importOutcome = ImportOutcome(
-                wallpaper: saved,
-                activationResult: catalogueCompatibilityStatus == .current ? .recovered : .compatibilityNeedsAttention
-            )
+            guard saved.videoExists, saved.thumbnailExists else {
+                activeAlert = AppAlert(
+                    title: "Import Missing Files",
+                    message: "The Library entry exists, but its video or preview is missing. Retry the import to create a new entry."
+                )
+                return
+            }
+            // Only offer activation retry for a verified, usable entry. If the
+            // read was delayed, use the compatibility of this fresh catalogue.
+            var result = pending.result
+            if let error = pending.activationError {
+                recordActivationFailure(for: saved, error: error)
+            } else if result == .recovered || result == .installedOnly,
+                      let message = catalogueCompatibilityStatus?.issueMessage {
+                if result == .installedOnly {
+                    activeAlert = AppAlert(
+                        title: "Catalogue Needs Attention", message: message, actions: [.openWallpaperSettings]
+                    )
+                }
+                result = .compatibilityNeedsAttention
+            }
+            importOutcome = ImportOutcome(wallpaper: saved, activationResult: result)
             pendingLibraryHighlightID = saved.id
             finishImportDraft()
             return
@@ -1138,7 +1172,7 @@ final class AppModel {
             catalogueState = .ready
         } catch {
             wallpapers = []
-            if unverifiedImportID != nil {
+            if pendingImport != nil {
                 catalogueState = .importUnverified(error.localizedDescription)
             } else if case AerialDropError.missingManifest = error {
                 catalogueState = .unavailable(error.localizedDescription)
@@ -1254,36 +1288,22 @@ final class AppModel {
     func applyPostImportWallpaperSetting(
         to wallpaper: ManagedWallpaper,
         automaticallyActivate: Bool? = nil
-    ) async -> ImportActivationResult {
+    ) async -> ImportActivationResult? {
         stage = .refreshingSystem
-        let activationResult: ImportActivationResult
+        let pending: PendingImport
         if automaticallyActivate ?? automaticActivationEnabled() {
             do {
                 try await activateSingleWallpaperSafely(wallpaper)
-                dismissActivationFailure()
-                activationResult = .activatedEverywhere
+                pending = PendingImport(id: wallpaper.id, result: .activatedEverywhere)
             } catch {
-                recordActivationFailure(for: wallpaper, error: error)
-                activationResult = .activationFailed
+                pending = PendingImport(id: wallpaper.id, result: .activationFailed, activationError: error)
             }
         } else {
             await systemService.refresh()
-            do {
-                try ensureCatalogueCompatibility(repair: false, requireCurrent: true)
-                activationResult = .installedOnly
-            } catch {
-                activeAlert = AppAlert(title: "Catalogue Needs Attention", message: error.localizedDescription,
-                                       actions: [.openWallpaperSettings])
-                activationResult = .compatibilityNeedsAttention
-            }
+            pending = PendingImport(id: wallpaper.id, result: .installedOnly)
         }
-        importOutcome = ImportOutcome(
-            wallpaper: wallpaper,
-            activationResult: activationResult
-        )
-        pendingLibraryHighlightID = wallpaper.id
-        await reload()
-        return activationResult
+        await verifyImport(pending)
+        return importOutcome?.activationResult
     }
 
     private func refreshActiveSelection() throws {

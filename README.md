@@ -163,11 +163,11 @@ release. The updater handles subsequent releases. [Signing and Homebrew rollout]
 4. **Continue** — the focused completion summary replaces the configuration form and states whether the wallpaper was selected everywhere or installed without changing the desktop. Check System Settings and playback to confirm macOS is displaying it. Choose **View in Library** or **Import Another**.
 5. **Quit** — during encoding, **Cancel Import and Quit** waits for cleanup. Once installation starts, **Quit After Import** waits for verification. macOS handles playback after setup.
 
-If verification stops after a catalogue write, AerialDrop looks for the saved entry before allowing a retry. Use **Check Import Status** if the catalogue is unreadable. A recovered import leaves your desktop unchanged. Choose **View in Library** to apply it.
+After a catalogue write, AerialDrop checks the saved entry, video and preview before clearing your draft. If the entry disappears or a file is missing, you can retry with the same settings. If the catalogue is unreadable, choose **Check Import Status** when it becomes available again. This check never repeats the encode or changes your wallpaper.
 
 The Library sort menu labels its current order (**Title** or **Recently Added**). Every wallpaper card keeps **Preview** visible; the activation and more actions remain available when a card is selected or keyboard-focused.
 
-For a wallpaper active on only some Spaces or displays, choose **Apply Everywhere**. If a video or preview file is missing, choose **Reimport Video…** from the card menu or Preview to create a new entry from your original video.
+For a wallpaper active on only some Spaces or displays, choose **Apply Everywhere**. If a video or preview file is missing, choose **Reimport Video…** from the card menu or Preview to create a new entry from your original video. If only the preview was missing, the previous video stays in Library until you remove it.
 
 If a selected batch is only partly removed, Library keeps the remaining wallpapers selected and offers **Retry Remaining…**. Retry checks the active wallpaper again and confirms the full count, including any entries hidden by search. If the catalogue cannot be read, reload it before retrying.
 
