@@ -7,6 +7,7 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var destination: AppDestination? = .library
+    @State private var librarySearch = ""
     @State private var preImportDestination: AppDestination?
     @State private var confirmation: ConfirmationRequest?
     @State private var presentedConfirmation: ConfirmationRequest?
@@ -128,18 +129,16 @@ struct ContentView: View {
             presenting: request
         ) { request in
             switch request.kind {
-            case .removeAll(_, let requiresAcknowledgement):
+            case .removeAll(let summary, let requiresAcknowledgement):
                 if requiresAcknowledgement {
                     Button("Check Again") { retryRemoveAllPreparation(request) }
                     Button("Open Wallpaper Settings") {
                         dismissConfirmation(request)
                         model.openWallpaperSettings()
                     }
-                    Button("Remove Anyway", role: .destructive) {
-                        performConfirmation(request, allowingUnverifiedSelection: true)
-                    }
-                } else {
-                    Button("Remove All", role: .destructive) { performConfirmation(request) }
+                }
+                Button(summary.actionTitle(unverified: requiresAcknowledgement), role: .destructive) {
+                    performConfirmation(request, allowingUnverifiedSelection: requiresAcknowledgement)
                 }
             case .restore:
                 Button("Restore Backup") { performConfirmation(request) }
@@ -212,6 +211,7 @@ struct ContentView: View {
         switch destination ?? .library {
         case .library:
             LibraryPane(
+                searchText: $librarySearch,
                 onImport: beginImport,
                 onDropVideo: { url in
                     model.chooseVideo(url)
@@ -294,20 +294,12 @@ struct ContentView: View {
     private var primaryToolbarContent: some ToolbarContent {
         if !isImportInProgress, model.catalogueState == .ready {
             if destination == .importVideo, model.selectedVideo != nil {
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItem(placement: .primaryAction) {
                     Button("Replace Video…", systemImage: "arrow.triangle.2.circlepath") {
                         beginImport()
                     }
                     .disabled(model.isWorking)
                     .help("Replace the selected source video")
-
-                    Button("Import Wallpaper", systemImage: "square.and.arrow.down") {
-                        model.importSelectedVideo()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!model.canImport)
-                    .help(importActionHelp)
                 }
             } else {
                 ToolbarItem(placement: .primaryAction) {
@@ -347,19 +339,6 @@ struct ContentView: View {
         return "Choose an MP4 or MOV video"
     }
 
-    private var importActionHelp: String {
-        if model.sourcePreparationError != nil {
-            return "Retry video preparation or replace the selected video"
-        }
-        if !model.isSelectedVideoValid {
-            return "Wait for video preparation to finish"
-        }
-        if model.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Enter a wallpaper name before importing"
-        }
-        return "Import the selected video (⌘↩)"
-    }
-
     private func performPrimaryAction() {
         if destination == .library, model.selectedVideo != nil {
             destination = .importVideo
@@ -383,7 +362,7 @@ struct ContentView: View {
             .disabled(model.isWorking)
             .help("Choose a dated AerialDrop catalogue backup to restore")
             Divider()
-            Button("Remove All AerialDrop Wallpapers", role: .destructive) {
+            Button("Remove All AerialDrop Wallpapers (\(model.wallpapers.count))…", role: .destructive) {
                 requestRemoveAll()
             }
             .disabled(
@@ -409,10 +388,8 @@ struct ContentView: View {
 
     private func confirmationTitle(for kind: ConfirmationKind?) -> String {
         switch kind {
-        case .removeAll(_, let requiresAcknowledgement):
-            requiresAcknowledgement
-                ? "Remove without checking which wallpaper is active?"
-                : "Remove every AerialDrop wallpaper?"
+        case .removeAll(let summary, let requiresAcknowledgement):
+            summary.dialogTitle(unverified: requiresAcknowledgement)
         case .restore(let info):
             "Restore the backup from \(info.date.formatted(date: .abbreviated, time: .shortened))?"
         case nil:
@@ -422,12 +399,8 @@ struct ContentView: View {
 
     private func confirmationMessage(for kind: ConfirmationKind?) -> String {
         switch kind {
-        case .removeAll(_, let requiresAcknowledgement):
-            if requiresAcknowledgement {
-                "AerialDrop can’t verify which wallpaper is active. Removing an active wallpaper could leave macOS pointing to missing files. Check again, choose another wallpaper in Wallpaper Settings, or remove anyway."
-            } else {
-                "This removes every AerialDrop entry and its copied video and thumbnail files. Your original source videos are untouched — import them again to restore them. A catalogue backup is created first."
-            }
+        case .removeAll(let summary, let requiresAcknowledgement):
+            summary.message(unverified: requiresAcknowledgement)
         case .restore(let info):
             "This replaces the current Aerial catalogue with the backup from \(info.date.formatted(date: .abbreviated, time: .shortened)) (\(info.operation)). The current catalogue is backed up first. Restoring is refused if it would change newer Apple catalogue data or remove a currently active wallpaper. Active status must be verified before a restore can remove entries. Wallpapers whose video files were deleted since the backup will appear as “Video missing” and can be removed."
         case nil:
@@ -444,15 +417,15 @@ struct ContentView: View {
     }
 
     private func requestRemoveAll() {
-        let ids = Set(model.wallpapers.map(\.id))
-        switch model.removalReadiness(for: ids) {
+        let summary = WallpaperRemovalSummary(model.wallpapers, searchText: librarySearch, all: true)
+        switch model.removalReadiness(for: summary.ids) {
         case .verifiedInactive:
-            confirmation = ConfirmationRequest(kind: .removeAll(confirmedIDs: ids, requiresAcknowledgement: false))
+            confirmation = ConfirmationRequest(kind: .removeAll(summary, requiresAcknowledgement: false))
         case .verifiedActive:
             confirmation = nil
             model.reportActiveWallpaperRemovalBlock()
         case .unknown:
-            confirmation = ConfirmationRequest(kind: .removeAll(confirmedIDs: ids, requiresAcknowledgement: true))
+            confirmation = ConfirmationRequest(kind: .removeAll(summary, requiresAcknowledgement: true))
         }
     }
 
@@ -469,8 +442,8 @@ struct ContentView: View {
         guard confirmation?.id == request.id else { return }
         dismissConfirmation(request)
         switch request.kind {
-        case .removeAll(let ids, _):
-            model.removeAll(confirmedIDs: ids, allowingUnverifiedSelection: allowingUnverifiedSelection)
+        case .removeAll(let summary, _):
+            model.removeAll(confirmedIDs: summary.ids, allowingUnverifiedSelection: allowingUnverifiedSelection)
         case .restore(let info):
             Task { await model.restoreLatestBackup(info) }
         }
@@ -594,7 +567,7 @@ private struct ConfirmationRequest: Identifiable, Equatable {
 }
 
 private enum ConfirmationKind: Equatable {
-    case removeAll(confirmedIDs: Set<String>, requiresAcknowledgement: Bool)
+    case removeAll(WallpaperRemovalSummary, requiresAcknowledgement: Bool)
     case restore(ManifestStore.BackupInfo)
 }
 

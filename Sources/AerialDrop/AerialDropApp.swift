@@ -63,8 +63,27 @@ private enum HelpURLs {
     }
 }
 
-/// Intercepts quit while an import is running so a long encode is not
-/// discarded silently (any partial files are cleaned on the next launch).
+enum ImportQuitChoice: Equatable {
+    case cancelImport
+    case finishInstallation
+
+    var title: String {
+        switch self {
+        case .cancelImport: "Cancel Import and Quit"
+        case .finishInstallation: "Quit After Import"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .cancelImport:
+            "Cancelling stops the import and removes unfinished files before AerialDrop quits. Your original video is safe."
+        case .finishInstallation:
+            "Installation has started. AerialDrop can quit after it finishes checking the wallpaper catalogue."
+        }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
@@ -77,20 +96,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateLater
         }
 
-        guard let model,
-              model.isWorking,
-              model.stage != .idle,
-              model.stage != .finished else {
+        guard let model, let choice = model.importQuitChoice else {
             return .terminateNow
         }
 
         let alert = NSAlert()
         alert.messageText = "Import in Progress"
-        alert.informativeText = "AerialDrop is still importing. Quitting now will discard the encode. You can cancel the import safely from the toolbar instead."
+        alert.informativeText = choice.message
         alert.addButton(withTitle: "Keep Importing")
-        alert.addButton(withTitle: "Quit Anyway")
+        alert.addButton(withTitle: choice.title)
         alert.alertStyle = .warning
-        let response = alert.runModal()
-        return response == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        let waiting = model.prepareToQuit(choice) {
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return waiting ? .terminateLater : .terminateNow
     }
 }

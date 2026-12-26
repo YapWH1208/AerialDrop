@@ -4,16 +4,15 @@ import SwiftUI
 struct WallpaperCard: View {
     let wallpaper: ManagedWallpaper
     let isSelected: Bool
-    let isActive: Bool
-    let isAlreadySelected: Bool
-    let isSelectionStatusUnknown: Bool
+    let selectionCount: Int
+    let actionAvailability: WallpaperActionAvailability
     let presentationState: WallpaperPresentationState
-    let isWorking: Bool
     let onSelect: () -> Void
     let onNavigate: (LibraryMoveDirection) -> Void
     let onDoubleClick: () -> Void
     let onPreview: () -> Void
     let onSetWallpaper: () -> Void
+    let onReimport: () -> Void
     let onRename: () -> Void
     let onReveal: () -> Void
     let onRemove: () -> Void
@@ -42,7 +41,7 @@ struct WallpaperCard: View {
         .focusable()
         .focused($selectionFocus, equals: wallpaper.id)
         .accessibilityLabel(wallpaper.title)
-        .accessibilityValue(cardAccessibilityValue)
+        .accessibilityValue(actionAvailability.missingMediaHelp ?? presentationState.accessibilityDescription)
         .accessibilityHint("Select this wallpaper. Use the Preview button to play it.")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .simultaneousGesture(
@@ -131,7 +130,7 @@ struct WallpaperCard: View {
 
     private var thumbnail: some View {
         ZStack {
-            if let image {
+            if let image, actionAvailability.thumbnailExists {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
@@ -139,7 +138,7 @@ struct WallpaperCard: View {
                 Rectangle()
                     .fill(.quaternary)
 
-                Image(systemName: wallpaper.thumbnailExists ? "photo" : "film")
+                Image(systemName: actionAvailability.thumbnailExists ? "photo" : "film")
                     .font(.title2)
                     .foregroundStyle(.secondary)
             }
@@ -151,8 +150,11 @@ struct WallpaperCard: View {
                 .strokeBorder(.separator, lineWidth: 0.5)
         }
         .accessibilityHidden(true)
-        .task(id: wallpaper.id) {
-            guard image == nil else { return }
+        .task(id: actionAvailability.thumbnailExists) {
+            guard actionAvailability.thumbnailExists else {
+                image = nil
+                return
+            }
             image = await Task.detached(priority: .utility) {
                 NSImage(contentsOf: wallpaper.thumbnailURL)
             }.value
@@ -161,11 +163,11 @@ struct WallpaperCard: View {
 
     @ViewBuilder
     private var statusLabel: some View {
-        if !wallpaper.videoExists {
-            Label("Video missing", systemImage: "exclamationmark.triangle.fill")
+        if let missing = actionAvailability.missingMediaLabel {
+            Label(missing, systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(.orange)
-                .accessibilityLabel("Installed video is missing")
+                .help(actionAvailability.missingMediaHelp ?? missing)
         } else {
             Label(presentationState.statusLabel, systemImage: statusSymbol)
                 .font(.caption)
@@ -226,6 +228,11 @@ struct WallpaperCard: View {
     @ViewBuilder
     private var cardMenu: some View {
         Button("Preview", systemImage: "play") { onPreview() }
+        if let help = actionAvailability.missingMediaHelp {
+            Button("Reimport Video…", systemImage: "square.and.arrow.down", action: onReimport)
+                .disabled(actionAvailability.isWorking)
+                .help(help)
+        }
         Button(presentationState.activationTitle, systemImage: "desktopcomputer") { onSetWallpaper() }
             .disabled(!actionAvailability.canSetAsWallpaper)
             .help(activationHelp)
@@ -234,20 +241,12 @@ struct WallpaperCard: View {
             .disabled(!actionAvailability.canRename)
             .help(actionAvailability.renameHelp)
         Button("Reveal in Finder", systemImage: "folder") { onReveal() }
+            .disabled(!actionAvailability.videoExists)
         Divider()
-        Button("Remove Wallpaper…", systemImage: "trash", role: .destructive) { onRemove() }
+        let removalCount = isSelected ? selectionCount : 1
+        Button(WallpaperRemovalSummary.menuLabel(count: removalCount), systemImage: "trash", role: .destructive) { onRemove() }
             .disabled(!actionAvailability.canRemove)
-            .help(actionAvailability.removeHelp)
-    }
-
-    private var actionAvailability: WallpaperActionAvailability {
-        WallpaperActionAvailability(
-            wallpaper: wallpaper,
-            isActive: isActive,
-            isAlreadySelected: isAlreadySelected,
-            isSelectionStatusUnknown: isSelectionStatusUnknown,
-            isWorking: isWorking
-        )
+            .help(removalCount > 1 ? "Review removal of \(removalCount) selected wallpapers" : actionAvailability.removeHelp)
     }
 
     private var cardBackground: Color {
@@ -274,14 +273,8 @@ struct WallpaperCard: View {
         return 0.5
     }
 
-    private var cardAccessibilityValue: String {
-        if !wallpaper.videoExists {
-            return "Installed video is missing"
-        }
-        return presentationState.accessibilityDescription
-    }
-
     private var activationHelp: String {
+        if let help = actionAvailability.missingMediaHelp { return help }
         if presentationState.assignment != .single {
             return presentationState.activationHelp
         }
