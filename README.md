@@ -21,7 +21,7 @@ Choose an MP4 or MOV, preview its 16:9 framing, then import it into the native A
 
 1. **Prepare macOS once:** In System Settings → Wallpaper, download at least one Apple Aerial wallpaper.
 2. **Choose a video:** In AerialDrop's Import pane, choose or drop an MP4/MOV, then review its crop, name, quality, and output resolution.
-3. **Import and apply:** Choose **Import Wallpaper**. AerialDrop activates it by default; use the Library to preview it or set it again later. macOS handles playback, so you can quit AerialDrop after setup.
+3. **Import and apply** — choose **Import & Set Everywhere** to change every Space and display, or turn off automatic activation and choose **Import Only**. macOS handles playback, so you can quit AerialDrop after setup.
 
 ## Features
 
@@ -159,13 +159,17 @@ release. The updater handles subsequent releases. [Signing and Homebrew rollout]
 
 1. **Set up Apple Aerials** — before the first import, open System Settings → Wallpaper and download at least one Apple Aerial wallpaper. If the native catalogue is not ready, AerialDrop shows **Open Wallpaper Settings** and **Check Again** instead of an empty Library.
 2. **Choose and configure** — use **Choose Video…** or drop an MP4/MOV in the Import pane. Import becomes available after the source dimensions and duration are ready; preparation errors offer **Try Again** or **Replace Video…**. Review the name, crop, quality, and output resolution. Every source wider than 16:9 has horizontal framing controls. The source file is never modified. **Set as wallpaper after importing** is enabled by default and applies the new wallpaper across all Spaces and displays; turn it off inline to keep the current wallpaper. If you visit Library while configuring, **Continue Import** returns to the draft without replacing it.
-3. **Import** — choose **Import Wallpaper** in the toolbar or press Command-Return. Both Import and Library keep the current stage, progress, available encode estimate, and safe cancellation above their scrolling content. Library also offers **View Import**. Press Escape or choose **Cancel** before catalogue installation begins. Once installation starts, AerialDrop finishes without offering cancellation. The video is re-encoded into an 80-second, 30 fps HEVC Main10 stream with temporal sub-layers and registered in the native catalogue.
+3. **Import** — check the action at the bottom of the form, then click it or press Command-Return. **Import & Set Everywhere** changes every Space and display. **Import Only** keeps your current wallpaper. AerialDrop encodes an 80-second, 30 fps HEVC Main10 stream with temporal sub-layers and registers it in the native catalogue. Import and Library show progress and an estimate during encoding. Press Escape or choose **Cancel** before installation begins. Library also offers **View Import**.
 4. **Continue** — the focused completion summary replaces the configuration form and states whether the wallpaper was selected everywhere or installed without changing the desktop. Check System Settings and playback to confirm macOS is displaying it. Choose **View in Library** or **Import Another**.
-5. **Quit** — AerialDrop can be quit after setup; macOS handles playback natively.
+5. **Quit** — during encoding, **Cancel Import and Quit** waits for cleanup. Once installation starts, **Quit After Import** waits for verification. macOS handles playback after setup.
+
+If verification stops after a catalogue write, AerialDrop looks for the saved entry before allowing a retry. Use **Check Import Status** if the catalogue is unreadable. A recovered import leaves your desktop unchanged. Choose **View in Library** to apply it.
 
 The Library sort menu labels its current order (**Title** or **Recently Added**). Every wallpaper card keeps **Preview** visible; the activation and more actions remain available when a card is selected or keyboard-focused.
 
-If a selected batch is only partly removed, Library keeps the remaining wallpapers selected and offers **Retry Remaining…**. Retry checks the current active wallpaper and asks for confirmation again. If the catalogue cannot be read, reload it before retrying.
+For a wallpaper active on only some Spaces or displays, choose **Apply Everywhere**. If a video or preview file is missing, choose **Reimport Video…** from the card menu or Preview to create a new entry from your original video.
+
+If a selected batch is only partly removed, Library keeps the remaining wallpapers selected and offers **Retry Remaining…**. Retry checks the active wallpaper again and confirms the full count, including any entries hidden by search. If the catalogue cannot be read, reload it before retrying.
 
 On a supported macOS 27 system, the compact **Day/Night Wallpaper** summary shows the registered pair and any different saved choices. Choose **Edit** to open the selectors and **Done** to close them. A first or incomplete setup and pending recovery open the editor when attention is needed; a manual collapse is remembered. Changing selectors saves a draft. **Apply Day/Night Wallpaper** registers that pair and requests Automatic selection across all Spaces and displays. To select a fixed member, choose **Use Day only** or **Use Night only** on that video's card; applying an ordinary imported wallpaper replaces the active pair. Apply Day/Night again to return to Automatic.
 

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import AerialDrop
 
@@ -145,7 +146,7 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertTrue(model.wallpapers.isEmpty)
     }
 
-    func testReloadReportsMalformedCatalogueAsUnavailable() async throws {
+    func testReloadDistinguishesMalformedCatalogueFromFirstRunSetup() async throws {
         let home = makeTemporaryHome()
         let paths = WallpaperPaths(homeDirectory: home)
         try FileManager.default.createDirectory(
@@ -157,11 +158,14 @@ final class AppModelWallpaperTests: XCTestCase {
 
         await model.reload()
 
-        guard case .unavailable(let message) = model.catalogueState else {
-            return XCTFail("Expected an unavailable catalogue state")
+        guard case .unreadable(let message) = model.catalogueState else {
+            return XCTFail("An existing malformed file needs a read error and retry")
         }
         XCTAssertTrue(message.contains("expected format"))
         XCTAssertTrue(model.wallpapers.isEmpty)
+        try installEmptyManifest(in: home)
+        await model.reload()
+        XCTAssertEqual(model.catalogueState, .ready)
     }
 
     func testReloadRejectsStructurallyIncompleteCatalogue() async throws {
@@ -173,7 +177,7 @@ final class AppModelWallpaperTests: XCTestCase {
 
         await model.reload()
 
-        guard case .unavailable = model.catalogueState else {
+        guard case .unreadable = model.catalogueState else {
             return XCTFail("A catalogue without assets/categories/count must not be ready")
         }
         XCTAssertFalse(model.canImport)
@@ -491,9 +495,10 @@ final class AppModelWallpaperTests: XCTestCase {
     func testEnabledPostImportSettingActivatesTheNewAerial() async throws {
         let service = FakeWallpaperService()
         let home = makeTemporaryHome()
-        let wallpaper = makeWallpaper(id: "C0D3X-0004")
-        try installManagedWallpaper(wallpaper, in: home)
+        try installManagedWallpaper(makeWallpaper(id: "C0D3X-0004"), in: home)
         let model = makeModel(service: service, home: home, automaticActivationEnabled: { true })
+        await model.reload()
+        let wallpaper = try XCTUnwrap(model.wallpapers.first)
 
         let result = await model.applyPostImportWallpaperSetting(to: wallpaper)
 
@@ -810,9 +815,10 @@ final class AppModelWallpaperTests: XCTestCase {
         let service = FakeWallpaperService(activeIDs: ["CURRENT-AERIAL"])
         service.activationError = TestError.activationFailed
         let home = makeTemporaryHome()
-        let wallpaper = makeWallpaper(id: "C0D3X-0009")
-        try installManagedWallpaper(wallpaper, in: home)
+        try installManagedWallpaper(makeWallpaper(id: "C0D3X-0009"), in: home)
         let model = makeModel(service: service, home: home, automaticActivationEnabled: { true })
+        await model.reload()
+        let wallpaper = try XCTUnwrap(model.wallpapers.first)
 
         let result = await model.applyPostImportWallpaperSetting(to: wallpaper)
 
@@ -1581,8 +1587,11 @@ final class AppModelWallpaperTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.videoURL(for: id).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.thumbnailURL(for: id).path))
         XCTAssertEqual(try store.importedWallpapers().map(\.id), [id])
-        XCTAssertEqual(model.activeAlert?.title, "Couldn’t Import the Video")
-        XCTAssertTrue(model.activeAlert?.message.contains("files and backup were kept") == true)
+        XCTAssertNil(model.activeAlert)
+        XCTAssertNotNil(model.latestBackupInfo())
+        XCTAssertEqual(model.importOutcome?.wallpaper.id, id)
+        XCTAssertEqual(model.importOutcome?.activationResult, .compatibilityNeedsAttention)
+        XCTAssertFalse(model.canImport)
     }
 
     func testInstalledOnlyCompatibilityFailureDoesNotOfferActivationRetry() async {
@@ -1950,13 +1959,7 @@ final class AppModelWallpaperTests: XCTestCase {
     }
 
     private func actionAvailability(for wallpaper: ManagedWallpaper, model: AppModel) -> WallpaperActionAvailability {
-        WallpaperActionAvailability(
-            wallpaper: wallpaper,
-            isActive: model.activeAerialAssetIDs.containsAerialID(wallpaper.id),
-            isAlreadySelected: model.isWallpaperAlreadySelected(wallpaper),
-            isSelectionStatusUnknown: model.isSelectionStatusUnknown,
-            isWorking: model.isWorking
-        )
+        model.wallpaperActionAvailability(for: wallpaper)
     }
 
     /// Installs several managed wallpapers into one manifest (the single-item
@@ -2357,5 +2360,281 @@ extension AppModelWallpaperTests {
         XCTAssertTrue(wallpaper.videoExists)
         XCTAssertTrue(wallpaper.thumbnailExists)
         XCTAssertEqual(model.wallpapers.map(\.id), [id])
+    }
+}
+
+extension AppModelWallpaperTests {
+    func testInterruptedImportFindsSavedIDWithoutReencodingOrActivating() async throws {
+        let h = try await interruptedImport { _ in throw TestError.storeUnreadable }
+        XCTAssertEqual(h.model.wallpapers.map(\.id), [h.id])
+        XCTAssertEqual(h.model.pendingLibraryHighlightID, h.id)
+        XCTAssertEqual(h.model.importOutcome?.activationResult, .recovered)
+        XCTAssertNil(h.model.activeAlert)
+        XCTAssertNil(h.model.selectedVideo)
+        XCTAssertFalse(h.model.canImport)
+        h.model.importSelectedVideo()
+        XCTAssertFalse(h.model.isWorking)
+        XCTAssertTrue(h.service.activatedAssetIDs.isEmpty)
+        let count = await h.processor.requestCount
+        XCTAssertEqual(count, 1)
+        let entries = try h.store.importedWallpapers()
+        XCTAssertEqual(entries.map(\.id), [h.id])
+        XCTAssertTrue(entries.allSatisfy { $0.videoExists && $0.thumbnailExists })
+    }
+
+    func testMissingCatalogueBlocksDraftUntilImportStatusCanBeChecked() async throws {
+        var saved: Data?
+        let h = try await interruptedImport { url in
+            saved = try Data(contentsOf: url)
+            try FileManager.default.removeItem(at: url)
+        }
+        guard case .importUnverified = h.model.catalogueState else {
+            return XCTFail("The pending write needs an explicit status check")
+        }
+        let source = try XCTUnwrap(h.model.selectedVideo)
+        h.model.chooseVideo(source.deletingLastPathComponent().appending(path: "Other.mov"))
+        XCTAssertEqual(h.model.selectedVideo, source)
+        XCTAssertFalse(h.model.canImport)
+        h.model.importSelectedVideo()
+        XCTAssertFalse(h.model.isWorking)
+        try XCTUnwrap(saved).write(to: h.store.paths.manifest)
+        await h.model.refreshCataloguePreservingContent()
+        XCTAssertEqual(h.model.importOutcome?.wallpaper.id, h.id)
+        XCTAssertEqual(h.model.wallpapers.map(\.id), [h.id])
+        XCTAssertFalse(h.model.canImport)
+        XCTAssertTrue(h.service.activatedAssetIDs.isEmpty)
+    }
+
+    func testSupersededImportAllowsRetryAfterVerifiedAbsenceEvenWithSameName() async throws {
+        let h = try await interruptedImport { url in
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var assets = try XCTUnwrap(root["assets"] as? [[String: Any]])
+            assets[0]["id"] = UUID().uuidString
+            root["assets"] = assets
+            try JSONSerialization.data(withJSONObject: root).write(to: url)
+        }
+        XCTAssertEqual(h.model.wallpapers.map(\.title), ["Coast"])
+        XCTAssertNotEqual(h.model.wallpapers.first?.id, h.id)
+        XCTAssertNil(h.model.importOutcome)
+        XCTAssertEqual(h.model.activeAlert?.title, "Import Not Found in Library")
+        XCTAssertTrue(h.model.canImport)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: h.store.paths.videoURL(for: h.id).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: h.store.paths.thumbnailURL(for: h.id).path))
+    }
+
+    private func interruptedImport(afterWrite: @escaping (URL) throws -> Void) async throws -> (
+        model: AppModel, store: ManifestStore, service: FakeWallpaperService, processor: SuspendedVideoProcessor, id: String
+    ) {
+        let home = makeTemporaryHome()
+        try installEmptyManifest(in: home)
+        let paths = WallpaperPaths(homeDirectory: home)
+        let initial = try Data(contentsOf: paths.manifest)
+        let store = ManifestStore(paths: paths, bundledManifestReader: { initial },
+                                  afterImportCompatibilityCheck: { try afterWrite(paths.manifest) })
+        let processor = SuspendedVideoProcessor()
+        let service = FakeWallpaperService()
+        let model = AppModel(paths: paths, manifestStore: store, systemService: service, videoProcessor: processor,
+                             automaticallyReload: false, automaticActivationEnabled: { true },
+                             preferencesDefaults: makeSelectionTestDefaults(), availableCapacityProvider: { _ in nil })
+        await model.reload()
+        model.chooseVideo(home.appending(path: "Coast.mov"))
+        await waitUntil { model.canImport }
+        model.importSelectedVideo()
+        let request = try await waitForEncode(processor, index: 0)
+        try await processor.completeEncode(0)
+        await waitUntil { !model.isWorking }
+        return (model, store, service, processor, request.destination.deletingPathExtension().lastPathComponent)
+    }
+
+    func testPartialOrdinarySelectionAllowsApplyingEitherWallpaperButProtectsBoth() async throws {
+        let home = makeTemporaryHome()
+        try installManagedWallpapers([makeWallpaper(id: "A"), makeWallpaper(id: "B")], in: home)
+        let service = FakeWallpaperService(activeIDs: ["A", "B"])
+        service.selectionInspection = AerialSelectionInspection(targets: [
+            .init(target: .allSpacesAndDisplays, rawAssetIDs: ["A"], recognizedSelection: .single(assetID: "A")),
+            .init(target: .systemDefault, rawAssetIDs: ["A"], recognizedSelection: .single(assetID: "A")),
+            .init(target: .space("two"), rawAssetIDs: ["B"], recognizedSelection: .single(assetID: "B"))
+        ])
+        let model = makeModel(service: service, home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.reload()
+        XCTAssertEqual(model.wallpapers.count, 2)
+        for wallpaper in model.wallpapers {
+            XCTAssertEqual(model.wallpaperPresentationState(for: wallpaper).activationTitle, "Apply Everywhere")
+            let availability = actionAvailability(for: wallpaper, model: model)
+            XCTAssertTrue(availability.canSetAsWallpaper)
+            XCTAssertFalse(availability.canRemove)
+            XCTAssertEqual(model.removalReadiness(for: [wallpaper.id]), .verifiedActive)
+        }
+        let chosen = try XCTUnwrap(model.wallpapers.first)
+        service.selectionInspection = selectionInspection(.single(assetID: chosen.id))
+        await model.activateWallpaper(chosen)
+        XCTAssertEqual(service.activatedAssetIDs, [chosen.id])
+        XCTAssertFalse(actionAvailability(for: chosen, model: model).canSetAsWallpaper)
+    }
+
+    func testMissingFilesDisableOnlyDependentActionsForAffectedEntry() async throws {
+        let home = makeTemporaryHome()
+        try installManagedWallpapers(["A", "B", "C"].map { makeWallpaper(id: $0) }, in: home)
+        let model = makeModel(service: FakeWallpaperService(), home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.reload()
+        let a = try XCTUnwrap(model.wallpapers.first { $0.id == "A" })
+        let b = try XCTUnwrap(model.wallpapers.first { $0.id == "B" })
+        let c = try XCTUnwrap(model.wallpapers.first { $0.id == "C" })
+        try FileManager.default.removeItem(at: a.thumbnailURL)
+        try FileManager.default.removeItem(at: b.videoURL)
+        let missingPreview = actionAvailability(for: a, model: model)
+        XCTAssertTrue(missingPreview.videoExists)
+        XCTAssertEqual(missingPreview.missingMediaLabel, "Preview file missing")
+        let missingVideo = actionAvailability(for: b, model: model)
+        XCTAssertEqual(missingVideo.missingMediaLabel, "Video missing")
+        for actions in [missingPreview, missingVideo] {
+            XCTAssertFalse(actions.canSetAsWallpaper)
+            XCTAssertFalse(actions.canRename)
+            XCTAssertTrue(actions.canRemove)
+            XCTAssertTrue(actions.setWallpaperHelp.contains("Reimport"))
+        }
+        let intact = actionAvailability(for: c, model: model)
+        XCTAssertTrue(intact.canSetAsWallpaper)
+        XCTAssertTrue(intact.canRename)
+        XCTAssertNil(intact.missingMediaLabel)
+    }
+
+    func testReloadInvalidatesVisibleActionsWhenOnlyMediaChanges() async throws {
+        let home = makeTemporaryHome()
+        try installManagedWallpaper(makeWallpaper(id: "COAST"), in: home)
+        let model = makeModel(service: FakeWallpaperService(), home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.reload()
+        let wallpaper = try XCTUnwrap(model.wallpapers.first)
+        let refreshed = expectation(description: "A visible card rechecks its media")
+        let before = withObservationTracking {
+            model.wallpaperActionAvailability(for: wallpaper)
+        } onChange: {
+            refreshed.fulfill()
+        }
+        XCTAssertTrue(before.canSetAsWallpaper)
+        try FileManager.default.removeItem(at: wallpaper.thumbnailURL)
+        await model.refreshCataloguePreservingContent()
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 0), .completed)
+        XCTAssertEqual(model.wallpapers, [wallpaper])
+        XCTAssertFalse(model.wallpaperActionAvailability(for: wallpaper).canSetAsWallpaper)
+        try Data("restored".utf8).write(to: wallpaper.thumbnailURL)
+        await model.reload()
+        XCTAssertTrue(model.wallpaperActionAvailability(for: wallpaper).canSetAsWallpaper)
+    }
+
+    func testCompletionTracksVerifiedRenameRemovalAndReadFailures() async throws {
+        let home = makeTemporaryHome()
+        try installManagedWallpaper(makeWallpaper(id: "COAST"), in: home)
+        let model = makeModel(service: FakeWallpaperService(), home: home, preferencesDefaults: makeSelectionTestDefaults())
+        let paths = WallpaperPaths(homeDirectory: home)
+        await model.reload()
+        let original = try XCTUnwrap(model.wallpapers.first)
+        await model.applyPostImportWallpaperSetting(to: original, automaticallyActivate: false)
+        let data = try Data(contentsOf: paths.manifest)
+        try Data("{}".utf8).write(to: paths.manifest)
+        await model.refreshCataloguePreservingContent()
+        XCTAssertEqual(model.importOutcome?.wallpaper, original)
+        await model.reload()
+        XCTAssertEqual(model.importOutcome?.wallpaper, original)
+        try data.write(to: paths.manifest)
+        await model.reload()
+        model.rename(original, to: "Sunset")
+        await waitUntil { !model.isWorking }
+        XCTAssertEqual(model.importOutcome?.wallpaper.title, "Sunset")
+        XCTAssertEqual(model.importOutcome?.activationResult, .installedOnly)
+        await model.removeWallpaper(original)
+        XCTAssertNil(model.importOutcome)
+        XCTAssertNil(model.pendingLibraryHighlightID)
+    }
+
+    func testRestoringCatalogueWithoutLastImportClearsCompletionAndHighlight() async throws {
+        let home = makeTemporaryHome()
+        try installManagedWallpaper(makeWallpaper(id: "RECENT"), in: home)
+        let model = makeModel(service: FakeWallpaperService(), home: home, preferencesDefaults: makeSelectionTestDefaults())
+        await model.reload()
+        let recent = try XCTUnwrap(model.wallpapers.first)
+        await model.applyPostImportWallpaperSetting(to: recent, automaticallyActivate: false)
+        XCTAssertEqual(model.importOutcome?.wallpaper.id, recent.id)
+        let beforeImport = try XCTUnwrap(model.latestBackupInfo())
+        await model.restoreLatestBackup(beforeImport)
+        XCTAssertTrue(model.wallpapers.isEmpty)
+        XCTAssertNil(model.importOutcome)
+        XCTAssertNil(model.pendingLibraryHighlightID)
+    }
+
+    func testQuitCancelsEncodeAndWaitsForCleanup() async throws {
+        let home = makeTemporaryHome()
+        try installEmptyManifest(in: home)
+        let processor = SuspendedVideoProcessor()
+        let model = makeModel(service: FakeWallpaperService(), home: home, preferencesDefaults: makeSelectionTestDefaults(),
+                              videoProcessor: processor)
+        await model.reload()
+        model.chooseVideo(home.appending(path: "Coast.mov"))
+        await waitUntil { model.canImport }
+        model.importSelectedVideo()
+        let request = try await waitForEncode(processor, index: 0)
+        let choice = try XCTUnwrap(model.importQuitChoice)
+        XCTAssertEqual(choice, .cancelImport)
+        var ready = false
+        XCTAssertTrue(model.prepareToQuit(choice) { ready = true })
+        XCTAssertFalse(ready)
+        try await processor.completeEncode(0)
+        await waitUntil { ready }
+        XCTAssertFalse(model.isWorking)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: request.destination.path))
+        XCTAssertNil(model.importOutcome)
+        XCTAssertNil(model.importQuitChoice)
+    }
+
+    func testQuitWaitsForInstallationEvenIfPromptOpenedDuringEncoding() async throws {
+        let home = makeTemporaryHome()
+        try installEmptyManifest(in: home)
+        let processor = SuspendedVideoProcessor()
+        let service = FakeWallpaperService()
+        let barrier = AsyncStream<Void>.makeStream()
+        service.releaseStream = barrier.stream
+        defer { barrier.continuation.finish() }
+        let model = makeModel(service: service, home: home, preferencesDefaults: makeSelectionTestDefaults(),
+                              videoProcessor: processor)
+        await model.reload()
+        model.chooseVideo(home.appending(path: "Coast.mov"))
+        await waitUntil { model.canImport }
+        model.importSelectedVideo()
+        _ = try await waitForEncode(processor, index: 0)
+        let earlyChoice = try XCTUnwrap(model.importQuitChoice)
+        try await processor.completeEncode(0)
+        await waitUntil { !service.activatedAssetIDs.isEmpty }
+        XCTAssertEqual(model.importQuitChoice, .finishInstallation)
+        XCTAssertEqual(model.importQuitChoice?.title, "Quit After Import")
+        var ready = false
+        XCTAssertTrue(model.prepareToQuit(earlyChoice) { ready = true })
+        await drainMainActorCallbacks()
+        XCTAssertFalse(ready)
+        barrier.continuation.finish()
+        await waitUntil { ready }
+        XCTAssertEqual(model.importOutcome?.activationResult, .activatedEverywhere)
+        XCTAssertFalse(model.isWorking)
+    }
+
+    func testImportActionUsesTheDisplayedScopeEvenIfThePreferenceDiffers() async throws {
+        XCTAssertEqual(ImportActivationView.actionTitle(activate: true), "Import & Set Everywhere")
+        XCTAssertEqual(ImportActivationView.actionTitle(activate: false), "Import Only")
+        for activate in [false, true] {
+            let home = makeTemporaryHome()
+            try installEmptyManifest(in: home)
+            let processor = SuspendedVideoProcessor()
+            let service = FakeWallpaperService()
+            let model = makeModel(service: service, home: home, automaticActivationEnabled: { !activate },
+                                  preferencesDefaults: makeSelectionTestDefaults(), videoProcessor: processor)
+            await model.reload()
+            model.chooseVideo(home.appending(path: "Coast.mov"))
+            await waitUntil { model.canImport }
+            model.importSelectedVideo(automaticallyActivate: activate)
+            _ = try await waitForEncode(processor, index: 0)
+            try await processor.completeEncode(0)
+            await waitUntil { !model.isWorking }
+            XCTAssertEqual(service.activatedAssetIDs.count, activate ? 1 : 0)
+            XCTAssertEqual(model.importOutcome?.activationResult, activate ? .activatedEverywhere : .installedOnly)
+        }
     }
 }

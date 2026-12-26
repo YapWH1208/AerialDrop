@@ -107,11 +107,11 @@ struct ManagedWallpaper: Identifiable, Hashable {
     var preferredOrder: Int? = nil
 
     var videoExists: Bool {
-        FileManager.default.fileExists(atPath: videoURL.path)
+        (try? videoURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
     var thumbnailExists: Bool {
-        FileManager.default.fileExists(atPath: thumbnailURL.path)
+        (try? thumbnailURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 }
 
@@ -126,6 +126,8 @@ enum CatalogueState: Equatable {
     case loading
     case ready
     case unavailable(String)
+    case unreadable(String)
+    case importUnverified(String)
 }
 
 enum CatalogueRefreshState: Equatable {
@@ -145,6 +147,7 @@ enum RemovalReadiness: Equatable {
 enum ImportActivationResult: Equatable {
     case activatedEverywhere
     case installedOnly
+    case recovered
     case activationFailed
     case compatibilityNeedsAttention
 }

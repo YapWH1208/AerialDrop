@@ -33,6 +33,19 @@ final class WallpaperPresentationStateTests: XCTestCase {
         XCTAssertEqual(resolve(nightID, inspection: inspection).selection, .fixedVariant(.day))
     }
 
+    func testWebsiteFAQMatchesRegisteredActionsAndVerifiedBuilds() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let site = try String(contentsOf: root.appending(path: "docs/index.html"), encoding: .utf8)
+        let question = try XCTUnwrap(site.range(of: "How do I set up a Day/Night wallpaper pair?"))
+        let answer = try XCTUnwrap(site[question.upperBound...].components(separatedBy: "</details>").first)
+        for id in [dayID, nightID] {
+            XCTAssertTrue(answer.contains("<strong>\(resolve(id).activationTitle)</strong>"))
+        }
+        let builds = answer.matches(of: /<code>([\d.]+)<\/code>/).map { String($0.1) }
+        XCTAssertEqual(Set(builds), DayNightWallpaperCapability.supportedAerialBuilds)
+    }
+
     func testFixedNightIdentityIsSharedByBothPairMembers() {
         let inspection = inspection(.fixedVariant(assetID: nightID))
 
@@ -146,6 +159,8 @@ final class WallpaperPresentationStateTests: XCTestCase {
         XCTAssertEqual(everywhere.assignment, .single)
         XCTAssertEqual(everywhere.selection, .selectedEverywhere)
         XCTAssertEqual(partial.selection, .selectedOnSomeTargets)
+        XCTAssertEqual(partial.activationTitle, "Apply Everywhere")
+        XCTAssertEqual(everywhere.activationTitle, "Set as Wallpaper")
         XCTAssertEqual(elsewhere.selection, .notSelected)
     }
 

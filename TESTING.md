@@ -284,17 +284,20 @@ were not tested at version 1, so this was not a controlled before/after comparis
    AerialDrop. Confirm Library and Import both show **Set Up Apple Aerials**, explain the
    missing catalogue, and offer **Open Wallpaper Settings** and **Check Again**.
    File selection must remain unavailable until setup succeeds. Confirm the initial
-   catalogue check has a named loading state instead of an empty pane.
+   catalogue check has a named loading state instead of an empty pane. A malformed
+   fixture should show **Couldn’t Read Library** and **Retry** in both panes.
 2. Download an Apple Aerial in System Settings → Wallpaper, return to AerialDrop,
    and choose **Check Again**. Confirm the ready-but-empty Library shows its import
-   action without a search field. Open Import before choosing a file and confirm
+   action before the compact Day/Night section, without a search field. Fresh
+   setup should stay compact until two imports are available. Confirm **Edit**
+   still works and saved choices remain recoverable. Open Import and confirm
    **Choose or drop a video** is neutral and has no warning row. After at least one
    import, confirm Library search appears.
 3. Select a valid source. Confirm the Import pane shows a still-frame preview with
    a crop mask matching the source type, and that resolution, duration, and file
    size appear. Change crop, quality, and output resolution; confirm the preview
-   mask and controls stay in sync. Confirm the toolbar shows **Replace Video…** and
-   **Import Wallpaper** after selection, then replace the source and verify the preview
+   mask and controls stay in sync. Confirm the toolbar shows **Replace Video…**
+   after selection, then replace the source and verify the preview
    follows it. Navigate to Library and confirm **Continue Import** returns to the draft.
    With the disclosure collapsed, confirm the Wallpaper Details section always shows
    a **Loop** row: “First 80 seconds of the source, looped” for sources longer than 80 s,
@@ -313,12 +316,14 @@ were not tested at version 1, so this was not a controlled before/after comparis
    Replace a source during preparation; its late result must never enable Import
    or overwrite the replacement's metadata. Still-preview failure alone must not
    block an otherwise prepared source.
-4. Confirm the inline **Set as wallpaper after importing** toggle defaults to on,
-   explains that activation covers all Spaces and displays, and retains its value
-   after relaunch. Turn it off and confirm the copy says the desktop will not change.
+4. At the minimum and default window sizes, confirm the footer stays visible
+   while scrolling. **Set as wallpaper after importing** should default to on,
+   explain that activation covers all Spaces and displays and retain its value
+   after relaunch. Turn it off and confirm **Import & Set Everywhere** changes
+   to **Import Only**. Check the accessible button name for both choices.
 5. Focus the wallpaper name and press Return. Confirm editing ends without starting
-   an import. Press Command-Return or click the toolbar **Import Wallpaper** action and
-   confirm import begins.
+   an import. Press Command-Return or click the footer button and confirm import
+   begins with the displayed activation choice.
 6. During validation, encoding, or thumbnail generation, confirm progress and
    **Cancel** remain in the Import pane when its form is scrolled. Confirm both
    Escape and the inline action return to editable state without an error alert.
@@ -335,7 +340,11 @@ were not tested at version 1, so this was not a controlled before/after comparis
    the wallpaper was installed without changing the current wallpaper. In both
    states, confirm the result is the primary content without an empty source chooser or
    stale configuration above it. Verify **View in Library** navigates to Library and
-   **Import Another** opens the file chooser.
+   **Import Another** opens the file chooser. Rename and then remove the latest
+   import. Confirm the completion first updates its name and then disappears.
+   In an isolated fixture, interrupt verification after the catalogue write.
+   A saved entry must resolve to the original ID without a second encode. If the
+   catalogue is unreadable, restore it and choose **Check Import Status**.
 8. With VoiceOver enabled, confirm meaningful stage changes are announced in the
    Import pane without announcing every percentage update. In Library, confirm the
    status exposes one labeled progress value, stage, available estimate, and named
@@ -370,7 +379,10 @@ were not tested at version 1, so this was not a controlled before/after comparis
    safety backup should recover the previous catalogue when it still passes
    the foreign-data checks.
 3. After removing a wallpaper, restoring the latest backup brings its entry back marked Video missing (its video file was deleted by the removal) and removing it again is permitted.
-4. During an import, press Command-Q and confirm a quit confirmation appears. Keep Importing resumes; Quit Anyway quits, and the next launch removes leftover .AerialDrop- temp files from the videos folder.
+4. During encoding, press Command-Q and verify **Keep Importing** resumes.
+   Repeat and choose **Cancel Import and Quit**. Verify unfinished media is
+   cleaned up before exit. During installation, verify **Quit After Import**
+   waits for verification and the prompt offers no cancellation.
 5. Import a video with an unsupported codec wrapped in a .mov container and confirm
    the alert is titled after the workflow (**Couldn’t Import the Video**) and its
    message explains the H.264/HEVC conversion step. Run Maintenance → Validate Current
@@ -412,8 +424,9 @@ were not tested at version 1, so this was not a controlled before/after comparis
    Confirm plain click replaces the selection, Command-click toggles one card, and
    Shift-click selects the inclusive visible range from the anchor. Confirm
    Command-Shift adds a range. Change search/sort and verify hidden selections and
-   stale anchors do not affect the next range. The selection banner should offer
-   **Remove Selected…**; confirm its dialog names the count, removes exactly the
+   stale anchors do not affect the next range. For three items the selection
+   banner and each selected card should offer **Remove 3 Wallpapers…**.
+   Confirm the dialog names the count, removes exactly the
    selected wallpapers, and is disabled (with help) when one is known to be active.
    With keyboard focus on a card, press Shift-Right repeatedly and then
    Shift-Left; the range should grow and contract from the focused end while
@@ -421,8 +434,8 @@ were not tested at version 1, so this was not a controlled before/after comparis
    confirm arrow keys do not wrap past the first or last visible card.
    Simulate a partial batch failure in an isolated fixture. Keep surviving visible
    requested items selected and offer Retry Remaining; exclude already removed
-   entries. Search may hide survivors, but retry must confirm the full remaining
-   set. Recheck active/pending protection and any unknown-selection acknowledgement
+   entries. Retry must confirm the full remaining count and the number hidden
+   by search. Recheck active/pending protection and any unknown-selection acknowledgement
    on every retry. A failed catalogue read retains recovery until a successful
    reload proves what remains; successful completion clears it.
 10. Rename a wallpaper to another wallpaper’s title and confirm the duplicate-name
@@ -439,12 +452,17 @@ were not tested at version 1, so this was not a controlled before/after comparis
     shown at the bottom.
 14. Open a wallpaper preview on a slow disk and confirm a loading indicator appears
     before the loop starts; move the installed video away mid-session and confirm the
-    preview explains the failure instead of showing a dead player.
+    preview explains the failure instead of showing a dead player. Remove only a
+    fixture thumbnail and reload. Confirm video playback remains available,
+    rename and activation are disabled, and **Reimport Video…** is available.
+    With a split ordinary selection, verify **Apply Everywhere** is available
+    from the card and preview while removal remains blocked for both active IDs.
 15. With an unreadable selection store (test account), confirm the Library shows the
     “Active status may be out of date” note. Start single, selected, and remove-all
     operations. Each must explain that the active wallpaper cannot be verified and
-    offer **Check Again**, **Open Wallpaper Settings**, **Remove Anyway**, and a safe
-    keep/cancel action. Confirm no deletion occurs without **Remove Anyway**. Restore
+    offer **Check Again**, **Open Wallpaper Settings**, an explicit removal action
+    and a safe keep/cancel action. Confirm batch and Remove All actions include
+    the count even in this warning. Verify cancellation leaves all files intact. Restore
     readability with a managed wallpaper active and confirm removal is blocked even
     after the earlier acknowledgement.
 16. Give a wallpaper a title long enough to truncate in its card. Confirm hovering the
@@ -529,7 +547,7 @@ change. Arrange intended Spaces/displays before taking a recovery baseline.
    options. Verify unrelated catalogue/store data is preserved and the strict
    refresh establishes fresh trusted native actors. Confirm actual playback,
    then relaunch and check saved choices versus actual Automatic status.
-3. Use the Day video's **Set as Wallpaper**, then the Night video's action.
+3. Use **Use Day only**, then **Use Night only**.
    In Automatic, both members' card/menu and preview actions must be enabled
    while removal remains blocked for both. In fixed Day, only Day's Set action
    is disabled; Night remains selectable and both members remain protected.

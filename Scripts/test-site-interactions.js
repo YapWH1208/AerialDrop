@@ -50,6 +50,7 @@ function page({ clipboard, legacy = false, fetcher } = {}) {
   const navToggle = element('Menu');
   const navLinks = element();
   const navLink = element('Install');
+  navLinks.contains = target => target === navLink;
   navLinks.querySelectorAll = selector => selector === 'a' ? [navLink] : [];
   const rail = element();
   rail.clientWidth = 320;
@@ -68,6 +69,8 @@ function page({ clipboard, legacy = false, fetcher } = {}) {
   installer.querySelector = selector => selector === '.installer__rail' ? rail : null;
   installer.querySelectorAll = selector => selector === '.method' ? methods : selector === '.panel' ? panels : [];
   document = {
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    fire: (name, event) => listeners.get(name)(event),
     activeElement: buttons[0],
     documentElement: { getAttribute() { return 'dark'; } },
     body: { appendChild() {}, removeChild() {} },
@@ -98,6 +101,8 @@ async function main() {
   assert.match(tabletRules, /\.nav__toggle\.is-enhanced\s*\{\s*display:\s*flex/, 'menu toggle appears only after its handler initializes');
   assert.match(tabletRules, /\.nav__links\.is-collapsible\s*\{[^}]*display:\s*none/s, 'initialized navigation collapses at the tablet breakpoint');
   assert.match(tabletRules, /\.nav__links\.is-collapsible\.open\s*\{\s*display:\s*flex/, 'collapsed navigation remains available when opened');
+  assert.match(tabletRules, /\.nav__links\.is-collapsible\s*\{[^}]*flex-wrap: nowrap;[^}]*max-height: calc\(100dvh - 60px\);[^}]*overflow-y: auto;/s,
+    'a short viewport scrolls the menu in a single column');
   const pending = [];
   const ui = page({ clipboard: { writeText() { const result = deferred(); pending.push(result); return result.promise; } } });
   const [button, other] = ui.buttons;
@@ -109,6 +114,23 @@ async function main() {
   ui.navLink.fire('click');
   assert(!ui.navLinks.classList.contains('open'));
   assert.equal(ui.navToggle.getAttribute('aria-expanded'), 'false');
+  ui.navToggle.fire('click');
+  ui.navLink.focus();
+  ui.document.fire('focusin', { target: ui.navLink });
+  ui.document.fire('keydown', { key: 'Tab' });
+  assert(ui.navLinks.classList.contains('open'));
+  ui.document.fire('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(ui.document.activeElement, ui.navToggle);
+  assert.equal(ui.navToggle.getAttribute('aria-expanded'), 'false');
+  ui.navToggle.fire('click');
+  ui.document.fire('focusin', { target: ui.navToggle });
+  assert(ui.navLinks.classList.contains('open'));
+  button.focus();
+  ui.document.fire('focusin', { target: button });
+  assert(!ui.navLinks.classList.contains('open'));
+  assert.equal(ui.navToggle.getAttribute('aria-expanded'), 'false');
+  ui.document.fire('keydown', { key: 'Escape' });
+  assert.equal(ui.document.activeElement, button, 'leaving the menu preserves the next focus target');
   assert(ui.statuses.every(status => status.getAttribute('role') === 'status' && !status.textContent));
   assert.equal(button.getAttribute('aria-describedby'), ui.statuses[0].id);
   button.fire('click');
@@ -249,6 +271,6 @@ async function main() {
   selected(0);
   ui.methods[2].fire('click');
   selected(2);
-  console.log('Site interactions: clipboard outcomes/races/fallback focus and tab keyboard/resize visibility passed.');
+  console.log('Site interactions passed for mobile navigation, clipboard fallback and keyboard tabs.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

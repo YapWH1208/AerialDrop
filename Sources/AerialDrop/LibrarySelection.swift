@@ -1,6 +1,55 @@
 import CoreGraphics
 import Foundation
 
+/// The confirmation and the deletion refer to the same snapshot, even when
+/// a retry includes wallpapers outside the current search results.
+struct WallpaperRemovalSummary: Equatable {
+    let ids: Set<String>
+    let hiddenCount: Int
+    let all: Bool
+
+    init(_ wallpapers: [ManagedWallpaper], searchText: String, all: Bool = false) {
+        ids = Set(wallpapers.map(\.id))
+        hiddenCount = wallpapers.count { !$0.matchesSearch(searchText) }
+        self.all = all
+    }
+
+    static func menuLabel(count: Int) -> String {
+        count > 1 ? "Remove \(count) Wallpapers…" : "Remove Wallpaper…"
+    }
+
+    func actionTitle(unverified: Bool) -> String {
+        let scope = all && ids.count > 1 ? "All " : ""
+        let item = ids.count == 1 ? "Wallpaper" : "Wallpapers"
+        return "Remove \(scope)\(ids.count) \(item)" + (unverified ? " Anyway" : "")
+    }
+
+    func dialogTitle(unverified: Bool) -> String {
+        let scope = all && ids.count > 1 ? "all " : ""
+        let item = ids.count == 1 ? "wallpaper" : "wallpapers"
+        let warning = unverified ? " without checking which wallpaper is active" : ""
+        return "Remove \(scope)\(ids.count) \(item)\(warning)?"
+    }
+
+    func message(unverified: Bool) -> String {
+        var lines: [String] = []
+        if hiddenCount > 0 {
+            lines.append("Your search hides \(hiddenCount) of the \(ids.count) selected for removal.")
+        }
+        if unverified {
+            lines.append("AerialDrop can’t verify which wallpaper is active. Removing an active wallpaper could leave macOS pointing to missing files.")
+        }
+        lines.append("This removes the copied videos and thumbnails. Your original videos stay untouched. The catalogue is backed up first.")
+        return lines.joined(separator: "\n\n")
+    }
+}
+
+extension ManagedWallpaper {
+    func matchesSearch(_ query: String) -> Bool {
+        query.isEmpty || title.localizedCaseInsensitiveContains(query)
+    }
+}
+
 struct LibrarySelectionState: Equatable {
     var selectedIDs: Set<String> = []
     var anchorID: String?

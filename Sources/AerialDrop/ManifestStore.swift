@@ -181,9 +181,17 @@ struct ManifestStore {
         }
     }
 
-    func importedWallpapers() throws -> [ManagedWallpaper] {
-        guard fileManager.fileExists(atPath: paths.manifest.path) else { return [] }
-        let root = try loadRoot(from: Data(contentsOf: paths.manifest))
+    func importedWallpapers(requiringManifest: Bool = false) throws -> [ManagedWallpaper] {
+        // A disappeared catalogue cannot establish that a pending import is
+        // absent. Distinguish a missing file from other read errors in one read.
+        let data: Data
+        do {
+            data = try Data(contentsOf: paths.manifest)
+        } catch CocoaError.fileReadNoSuchFile {
+            if requiringManifest { throw AerialDropError.missingManifest(paths.manifest) }
+            return []
+        }
+        let root = try loadRoot(from: data)
         try validateBaseManifest(root)
         guard let assets = root["assets"] as? [[String: Any]] else {
             throw AerialDropError.malformedManifest("missing top-level assets array")

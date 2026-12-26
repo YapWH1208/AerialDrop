@@ -4,6 +4,30 @@ import XCTest
 final class LibrarySelectionTests: XCTestCase {
     private let visibleIDs = ["A", "B", "C", "D", "E"]
 
+    func testRemovalSummaryUsesConfirmedEntriesIncludingFilteredRetries() {
+        let url = FileManager.default.temporaryDirectory
+        let entries = ["Coast", "Dusk", "Rain"].map {
+            ManagedWallpaper(id: $0, title: $0, videoURL: url, thumbnailURL: url)
+        }
+        let retry = WallpaperRemovalSummary(entries, searchText: "COAST")
+        XCTAssertEqual(retry.ids, ["Coast", "Dusk", "Rain"])
+        XCTAssertEqual(retry.hiddenCount, 2)
+        XCTAssertTrue(retry.message(unverified: true).contains("2 of the 3"))
+        XCTAssertTrue(retry.message(unverified: true).contains("active"))
+        XCTAssertTrue(retry.dialogTitle(unverified: true).contains("3 wallpapers"))
+        XCTAssertEqual(retry.actionTitle(unverified: true), "Remove 3 Wallpapers Anyway")
+        XCTAssertEqual(WallpaperRemovalSummary.menuLabel(count: 3), "Remove 3 Wallpapers…")
+        XCTAssertEqual(WallpaperRemovalSummary.menuLabel(count: 1), "Remove Wallpaper…")
+
+        let all = WallpaperRemovalSummary(entries, searchText: "", all: true)
+        XCTAssertEqual(all.hiddenCount, 0)
+        XCTAssertEqual(all.actionTitle(unverified: true), "Remove All 3 Wallpapers Anyway")
+        XCTAssertEqual(all.dialogTitle(unverified: false), "Remove all 3 wallpapers?")
+        let last = WallpaperRemovalSummary([entries[0]], searchText: "Dusk")
+        XCTAssertEqual(last.actionTitle(unverified: false), "Remove 1 Wallpaper")
+        XCTAssertEqual(last.hiddenCount, 1)
+    }
+
     func testPlainClickReplacesSelectionAndSetsAnchor() {
         let result = updatingLibrarySelection(
             LibrarySelectionState(selectedIDs: ["A", "B"], anchorID: "A"),

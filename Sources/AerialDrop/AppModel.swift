@@ -16,6 +16,9 @@ final class AppModel {
     var selectedVideo: URL?
     var title = ""
     var wallpapers: [ManagedWallpaper] = []
+    // Identical catalogue rows can point at files that were removed or restored
+    // externally. Invalidate visible media checks without statting the entire Library.
+    private var mediaRevision = 0
     var catalogueState: CatalogueState = .loading
     var catalogueRefreshState: CatalogueRefreshState = .idle
     private(set) var catalogueCompatibilityStatus: CatalogueCompatibilityStatus?
@@ -59,6 +62,9 @@ final class AppModel {
     private var selectionVersion = 0
     private var importTask: Task<Void, Never>?
     private var importGeneration = 0
+    /// A write may have completed even when final verification threw. Only a
+    /// successful catalogue read can decide whether this draft is retryable.
+    private var unverifiedImportID: String?
     private var encodeStartedAt: Date?
 
     private let paths: WallpaperPaths
@@ -178,6 +184,7 @@ final class AppModel {
     }
 
     private func dayNightMediaIssue(for id: String, role: String) -> String? {
+        _ = mediaRevision
         guard let wallpaper = wallpapers.first(where: { $0.id == id }) else {
             return "The saved \(role) wallpaper is missing. Choose another wallpaper."
         }
@@ -213,6 +220,7 @@ final class AppModel {
         }
         switch (dayNightDraft.dayAssetID, dayNightDraft.nightAssetID) {
         case (nil, nil):
+            if wallpapers.count < 2 { return "Import two different videos to set up Day and Night." }
             return "Choose wallpapers for Day and Night to get started."
         case (.some, nil):
             return "Day choice saved. Choose a Night wallpaper."
@@ -272,6 +280,8 @@ final class AppModel {
             }
             return nil
         }
+        if dayNightDraft == DayNightWallpaperDraft(), dayNightPreferenceError == nil,
+           wallpapers.count < 2 { return nil }
         return "setup:\(dayNightDraft.dayAssetID ?? "-"):\(dayNightDraft.nightAssetID ?? "-")"
     }
 
@@ -388,7 +398,7 @@ final class AppModel {
     }
 
     var canImport: Bool {
-        catalogueState == .ready && !isWorking && importReadiness == .ready
+        catalogueState == .ready && !isWorking && unverifiedImportID == nil && importReadiness == .ready
     }
 
     /// The current reason Import cannot run, for inline display next to the
@@ -425,6 +435,17 @@ final class AppModel {
         )
     }
 
+    func wallpaperActionAvailability(for wallpaper: ManagedWallpaper) -> WallpaperActionAvailability {
+        _ = mediaRevision
+        return WallpaperActionAvailability(
+            wallpaper: wallpaper,
+            isActive: activeAerialAssetIDs.containsAerialID(wallpaper.id),
+            isAlreadySelected: isWallpaperAlreadySelected(wallpaper),
+            isSelectionStatusUnknown: isSelectionStatusUnknown,
+            isWorking: isWorking
+        )
+    }
+
     /// Pair membership protects both videos from removal, while setting a
     /// member requests its fixed variant rather than Automatic playback.
     func isWallpaperAlreadySelected(_ wallpaper: ManagedWallpaper) -> Bool {
@@ -434,6 +455,10 @@ final class AppModel {
               let pending = try? AppPreferences.pendingDayNightAssetIDs(defaults: preferencesDefaults),
               pending.isEmpty else { return false }
         guard registeredDayNightPair?.memberAssetIDs.contains(wallpaper.id) == true else {
+            // An ID can be protected on one Space without being selected everywhere.
+            if !isSelectionStatusUnknown, let inspection = aerialSelectionInspection, !inspection.targets.isEmpty {
+                return inspection.matches(.single(assetID: wallpaper.id))
+            }
             return activeAerialAssetIDs.containsAerialID(wallpaper.id)
         }
         guard !isSelectionStatusUnknown else { return false }
@@ -476,7 +501,7 @@ final class AppModel {
     }
 
     func chooseVideo(_ url: URL) {
-        guard !isWorking else { return }
+        guard !isWorking, unverifiedImportID == nil else { return }
         selectionVersion += 1
         let version = selectionVersion
         // Always follow the chosen file: a name left over from a previously
@@ -587,8 +612,26 @@ final class AppModel {
         importTask?.cancel()
     }
 
-    func importSelectedVideo() {
-        guard !isWorking, catalogueState == .ready,
+    var importQuitChoice: ImportQuitChoice? {
+        guard isWorking, stage != .idle, stage != .finished else { return nil }
+        return isImportCancellable ? .cancelImport : .finishInstallation
+    }
+
+    /// The import can cross the commit boundary while the alert is visible.
+    /// cancelImport checks the live stage again. Wait for cleanup or verification
+    /// to finish before replying to AppKit in either case.
+    func prepareToQuit(_ choice: ImportQuitChoice, resume: @escaping @MainActor () -> Void) -> Bool {
+        guard let importTask else { return false }
+        if choice == .cancelImport { cancelImport() }
+        Task {
+            await importTask.value
+            resume()
+        }
+        return true
+    }
+
+    func importSelectedVideo(automaticallyActivate: Bool? = nil) {
+        guard !isWorking, catalogueState == .ready, unverifiedImportID == nil,
               !isPreparingSelectedVideo, sourcePreparationError == nil,
               isSelectedVideoValid, let source = selectedVideo else { return }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -610,7 +653,7 @@ final class AppModel {
             quality: conversionQuality
         )
         let selectedSourceResolution = sourceResolution
-        let shouldActivate = automaticActivationEnabled()
+        let shouldActivate = automaticallyActivate ?? automaticActivationEnabled()
 
         // Reserve the operation before scheduling its task, and invalidate any late
         // metadata work still associated with the editable source selection.
@@ -640,7 +683,7 @@ final class AppModel {
             let id = UUID().uuidString.uppercased()
             let videoDestination = paths.videoURL(for: id)
             let thumbnailDestination = paths.thumbnailURL(for: id)
-            var manifestInstalled = false
+            let encodedSize: CGSize
 
             do {
                 try Task.checkCancellation()
@@ -668,7 +711,7 @@ final class AppModel {
 
                 stage = .processingVideo
                 encodeStartedAt = Date()
-                let encodedSize = try await videoProcessor.makeNativeMOV(
+                encodedSize = try await videoProcessor.makeNativeMOV(
                     from: source,
                     destination: videoDestination,
                     options: options
@@ -697,43 +740,20 @@ final class AppModel {
                     requiringCompatibleCatalogue: catalogueCompatibilityOverride == nil,
                     protectedAssetIDs: readNormalizationProtection
                 )
-                manifestInstalled = true
-
-                await applyPostImportWallpaperSetting(
-                    to: ManagedWallpaper(
-                        id: id,
-                        title: cleanTitle,
-                        videoURL: videoDestination,
-                        thumbnailURL: thumbnailDestination,
-                        resolution: encodedSize
-                    ),
-                    automaticallyActivate: shouldActivate
-                )
-
+            } catch AerialDropError.manifestMutationCommitted,
+                    AerialDropError.manifestMutationSuperseded,
+                    AerialDropError.manifestMutationOutcomeUnknown {
+                // Preserve both files. Never repeat a write or activate
+                // the desktop automatically after interrupted verification.
                 guard generation == importGeneration else { return }
-                stage = .finished
-                selectedVideo = nil
-                title = ""
-                isSelectedVideoValid = false
-                sourceResolution = nil
-                sourceDuration = nil
-                sourcePreparationError = nil
+                unverifiedImportID = id
+                stage = .idle
+                importProgress = 0
+                await reload()
+                return
             } catch {
-                let uncertainMutation: Bool
-                if let error = error as? AerialDropError {
-                    switch error {
-                    case .manifestMutationCommitted, .manifestMutationSuperseded, .manifestMutationOutcomeUnknown:
-                        uncertainMutation = true
-                    default:
-                        uncertainMutation = false
-                    }
-                } else {
-                    uncertainMutation = false
-                }
-                if !manifestInstalled && !uncertainMutation {
-                    try? FileManager.default.removeItem(at: videoDestination)
-                    try? FileManager.default.removeItem(at: thumbnailDestination)
-                }
+                try? FileManager.default.removeItem(at: videoDestination)
+                try? FileManager.default.removeItem(at: thumbnailDestination)
                 guard generation == importGeneration else { return }
                 stage = .idle
                 importProgress = 0
@@ -742,8 +762,61 @@ final class AppModel {
                     title: "Couldn’t Import the Video",
                     message: error.localizedDescription
                 )
+                return
             }
+
+            // The catalogue owns both files from here on.
+            await applyPostImportWallpaperSetting(
+                to: ManagedWallpaper(
+                    id: id,
+                    title: cleanTitle,
+                    videoURL: videoDestination,
+                    thumbnailURL: thumbnailDestination,
+                    resolution: encodedSize
+                ),
+                automaticallyActivate: shouldActivate
+            )
+
+            guard generation == importGeneration else { return }
+            finishImportDraft()
         }
+    }
+
+    private func finishImportDraft() {
+        stage = .finished
+        selectedVideo = nil
+        title = ""
+        isSelectedVideoValid = false
+        sourceResolution = nil
+        sourceDuration = nil
+        sourcePreparationError = nil
+    }
+
+    /// Called only with a freshly read catalogue. A failed read must keep both
+    /// the draft and any previous completion available for the next check.
+    private func reconcileImport() {
+        if let id = unverifiedImportID {
+            unverifiedImportID = nil
+            guard let saved = wallpapers.first(where: { $0.id.aerialIdentity == id.aerialIdentity }) else {
+                activeAlert = AppAlert(
+                    title: "Import Not Found in Library",
+                    message: "The catalogue no longer contains this import. The files and safety backup were kept. You can retry the import."
+                )
+                return
+            }
+            importOutcome = ImportOutcome(
+                wallpaper: saved,
+                activationResult: catalogueCompatibilityStatus == .current ? .recovered : .compatibilityNeedsAttention
+            )
+            pendingLibraryHighlightID = saved.id
+            finishImportDraft()
+            return
+        }
+        guard let outcome = importOutcome else { return }
+        let id = outcome.wallpaper.id.aerialIdentity
+        let current = wallpapers.first { $0.id.aerialIdentity == id }
+        importOutcome = current.map { ImportOutcome(wallpaper: $0, activationResult: outcome.activationResult) }
+        if pendingLibraryHighlightID?.aerialIdentity == id { pendingLibraryHighlightID = current?.id }
     }
 
     /// Fails before encoding when the destination volume cannot hold the
@@ -1049,18 +1122,29 @@ final class AppModel {
         }
     }
 
+    private func readLibrary() throws {
+        wallpapers = try manifestStore.importedWallpapers(requiringManifest: true)
+        mediaRevision += 1
+        refreshCatalogueCompatibilityStatus()
+        reconcileImport()
+    }
+
     func reload() async {
         sweepOrphanedTempSegments()
         catalogueRefreshState = .idle
         catalogueState = .loading
         do {
-            try manifestStore.requireManifest()
-            wallpapers = try manifestStore.importedWallpapers()
+            try readLibrary()
             catalogueState = .ready
-            refreshCatalogueCompatibilityStatus()
         } catch {
             wallpapers = []
-            catalogueState = .unavailable(error.localizedDescription)
+            if unverifiedImportID != nil {
+                catalogueState = .importUnverified(error.localizedDescription)
+            } else if case AerialDropError.missingManifest = error {
+                catalogueState = .unavailable(error.localizedDescription)
+            } else {
+                catalogueState = .unreadable(error.localizedDescription)
+            }
             catalogueCompatibilityStatus = nil
         }
         do {
@@ -1093,10 +1177,7 @@ final class AppModel {
 
         let refreshError: Error?
         do {
-            try manifestStore.requireManifest()
-            let refreshedWallpapers = try manifestStore.importedWallpapers()
-            wallpapers = refreshedWallpapers
-            refreshCatalogueCompatibilityStatus()
+            try readLibrary()
             refreshError = nil
         } catch {
             refreshError = error
@@ -1196,12 +1277,12 @@ final class AppModel {
                 activationResult = .compatibilityNeedsAttention
             }
         }
-        await reload()
         importOutcome = ImportOutcome(
             wallpaper: wallpaper,
             activationResult: activationResult
         )
         pendingLibraryHighlightID = wallpaper.id
+        await reload()
         return activationResult
     }
 

@@ -85,6 +85,30 @@ final class AppModelDayNightTests: XCTestCase {
         )
     }
 
+    func testFreshDayNightSetupWaitsForTwoImportsButKeepsSavedChoicesReachable() async throws {
+        let h = try DayNightModelHarness()
+        defer { h.cleanup() }
+        _ = try h.store.removeWallpaper(id: h.thirdID)
+        await h.model.reload()
+        XCTAssertEqual(h.model.dayNightSectionAttentionToken, "setup:-:-")
+
+        _ = try h.store.removeWallpaper(id: h.nightID)
+        await h.model.reload()
+        XCTAssertNil(h.model.dayNightSectionAttentionToken)
+        XCTAssertTrue(h.model.canEditDayNightChoices)
+        _ = try h.store.removeWallpaper(id: h.dayID)
+        await h.model.reload()
+        XCTAssertNil(h.model.dayNightSectionAttentionToken)
+        XCTAssertTrue(h.model.dayNightStatusMessage.contains("Import two"))
+
+        h.model.dayWallpaperID = h.dayID
+        await h.model.reload()
+        XCTAssertEqual(h.model.dayNightSectionAttentionToken, "setup:\(h.dayID):-")
+        XCTAssertFalse(h.model.dayNightMediaRecoveryMessages.isEmpty)
+        XCTAssertTrue(h.model.canEditDayNightChoices)
+        XCTAssertFalse(h.model.canApplyDayNightWallpaper)
+    }
+
     func testDayNightSectionAttentionPrioritizesRecoveryAndUnavailableSupport() async throws {
         let h = try DayNightModelHarness()
         defer { h.cleanup() }
