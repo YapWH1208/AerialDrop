@@ -26,15 +26,27 @@
   /* ---------- Mobile nav ---------- */
   var navToggle = $("#navToggle"), navLinks = $("#navLinks");
   if (navToggle && navLinks) {
+    function closeMenu() {
+      navLinks.classList.remove("open");
+      navToggle.setAttribute("aria-expanded", "false");
+    }
     navToggle.addEventListener("click", function () {
       var open = navLinks.classList.toggle("open");
       navToggle.setAttribute("aria-expanded", open ? "true" : "false");
     });
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || !navLinks.classList.contains("open")) return;
+      event.preventDefault();
+      closeMenu();
+      navToggle.focus();
+    });
+    document.addEventListener("focusin", function (event) {
+      if (navLinks.classList.contains("open") && event.target !== navToggle && !navLinks.contains(event.target)) {
+        closeMenu();
+      }
+    });
     $$("a", navLinks).forEach(function (a) {
-      a.addEventListener("click", function () {
-        navLinks.classList.remove("open");
-        navToggle.setAttribute("aria-expanded", "false");
-      });
+      a.addEventListener("click", closeMenu);
     });
     navToggle.classList.add("is-enhanced");
     navLinks.classList.add("is-collapsible");

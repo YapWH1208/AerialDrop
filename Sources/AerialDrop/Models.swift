@@ -106,12 +106,14 @@ struct ManagedWallpaper: Identifiable, Hashable {
     /// for the Library's "Recently Added" sort. Nil for entries without it.
     var preferredOrder: Int? = nil
 
-    var videoExists: Bool {
-        FileManager.default.fileExists(atPath: videoURL.path)
-    }
+    var videoExists: Bool { isRegularFile(videoURL) }
+    var thumbnailExists: Bool { isRegularFile(thumbnailURL) }
 
-    var thumbnailExists: Bool {
-        FileManager.default.fileExists(atPath: thumbnailURL.path)
+    private func isRegularFile(_ url: URL) -> Bool {
+        // A card or preview can retain the same URL across a media change.
+        var url = url
+        url.removeCachedResourceValue(forKey: .isRegularFileKey)
+        return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 }
 
@@ -126,6 +128,8 @@ enum CatalogueState: Equatable {
     case loading
     case ready
     case unavailable(String)
+    case unreadable(String)
+    case importUnverified(String)
 }
 
 enum CatalogueRefreshState: Equatable {
@@ -145,6 +149,7 @@ enum RemovalReadiness: Equatable {
 enum ImportActivationResult: Equatable {
     case activatedEverywhere
     case installedOnly
+    case recovered
     case activationFailed
     case compatibilityNeedsAttention
 }

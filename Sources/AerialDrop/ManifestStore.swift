@@ -181,9 +181,17 @@ struct ManifestStore {
         }
     }
 
-    func importedWallpapers() throws -> [ManagedWallpaper] {
-        guard fileManager.fileExists(atPath: paths.manifest.path) else { return [] }
-        let root = try loadRoot(from: Data(contentsOf: paths.manifest))
+    func importedWallpapers(requiringManifest: Bool = false) throws -> [ManagedWallpaper] {
+        // A disappeared catalogue cannot establish that a pending import is
+        // absent. Distinguish a missing file from other read errors in one read.
+        let data: Data
+        do {
+            data = try Data(contentsOf: paths.manifest)
+        } catch CocoaError.fileReadNoSuchFile {
+            if requiringManifest { throw AerialDropError.missingManifest(paths.manifest) }
+            return []
+        }
+        let root = try loadRoot(from: data)
         try validateBaseManifest(root)
         guard let assets = root["assets"] as? [[String: Any]] else {
             throw AerialDropError.malformedManifest("missing top-level assets array")
@@ -963,8 +971,9 @@ struct ManifestStore {
         fileManager.fileExists(atPath: paths.thumbnailURL(for: id).path)
     }
 
-    /// Only prune incomplete entries known to be inactive and outside pending
-    /// Day/Night recovery. A nil set retains every incomplete entry.
+    /// Keep playable videos listed even without a preview, so they remain
+    /// available for playback and explicit removal after a reimport or rename.
+    /// Only prune missing videos known to be inactive and outside pending recovery.
     private func normalizeManagedAssets(
         _ assets: [[String: Any]],
         preserving pair: DayNightWallpaperPair?,
@@ -980,10 +989,9 @@ struct ManifestStore {
             }
             guard let id = asset["id"] as? String else { return false }
             if pairAssetIDs.contains(id) { return true }
-            if fileManager.fileExists(atPath: paths.videoURL(for: id).path), hasManagedPreview(for: id) {
-                return true
-            }
-            if let protectedIdentities, !protectedIdentities.contains(id.aerialIdentity) { return false }
+            let hasVideo = fileManager.fileExists(atPath: paths.videoURL(for: id).path)
+            if hasVideo && hasManagedPreview(for: id) { return true }
+            if !hasVideo, let protectedIdentities, !protectedIdentities.contains(id.aerialIdentity) { return false }
             retainedMissingAssetIDs.insert(id)
             return true
         }

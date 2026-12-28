@@ -1,5 +1,6 @@
 struct WallpaperActionAvailability {
-    let wallpaper: ManagedWallpaper
+    let videoExists: Bool
+    let thumbnailExists: Bool
     /// Includes every member protected by an active Day/Night pair.
     let isActive: Bool
     /// Whether this card's activation would repeat the verified selection.
@@ -7,12 +8,32 @@ struct WallpaperActionAvailability {
     let isSelectionStatusUnknown: Bool
     let isWorking: Bool
 
+    init(wallpaper: ManagedWallpaper, isActive: Bool, isAlreadySelected: Bool,
+         isSelectionStatusUnknown: Bool, isWorking: Bool) {
+        videoExists = wallpaper.videoExists
+        thumbnailExists = wallpaper.thumbnailExists
+        self.isActive = isActive
+        self.isAlreadySelected = isAlreadySelected
+        self.isSelectionStatusUnknown = isSelectionStatusUnknown
+        self.isWorking = isWorking
+    }
+
+    var missingMediaLabel: String? {
+        if !videoExists { return "Video missing" }
+        if !thumbnailExists { return "Preview file missing" }
+        return nil
+    }
+
+    var missingMediaHelp: String? {
+        missingMediaLabel.map { "\($0). Reimport the original video to create a new Library entry." }
+    }
+
     var canSetAsWallpaper: Bool {
-        wallpaper.videoExists && !isAlreadySelected && !isWorking
+        missingMediaLabel == nil && !isAlreadySelected && !isWorking
     }
 
     var canRename: Bool {
-        !isWorking
+        missingMediaLabel == nil && !isWorking
     }
 
     var canRemove: Bool {
@@ -20,9 +41,7 @@ struct WallpaperActionAvailability {
     }
 
     var setWallpaperHelp: String {
-        if !wallpaper.videoExists {
-            return "The installed video is missing"
-        }
+        if let missingMediaHelp { return missingMediaHelp }
         if isAlreadySelected {
             return "This wallpaper is already active"
         }
@@ -33,7 +52,7 @@ struct WallpaperActionAvailability {
     }
 
     var renameHelp: String {
-        isWorking ? "Wait for the current operation to finish" : "Rename this wallpaper"
+        missingMediaHelp ?? (isWorking ? "Wait for the current operation to finish" : "Rename this wallpaper")
     }
 
     var removeHelp: String {

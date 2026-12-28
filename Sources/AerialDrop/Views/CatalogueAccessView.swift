@@ -29,6 +29,26 @@ struct CatalogueAccessView: View {
                 Button("Check Again", systemImage: "arrow.clockwise", action: onCheckAgain)
             }
 
+        case .unreadable(let message):
+            ContentUnavailableView {
+                Label("Couldn’t Read Library", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Retry", systemImage: "arrow.clockwise", action: onCheckAgain)
+                    .buttonStyle(.borderedProminent)
+            }
+
+        case .importUnverified(let message):
+            ContentUnavailableView {
+                Label("Import Status Unknown", systemImage: "questionmark.folder")
+            } description: {
+                Text("Your video may already be saved. Check the catalogue before importing again. Your files and safety backup were kept.\n\n\(message)")
+            } actions: {
+                Button("Check Import Status", systemImage: "arrow.clockwise", action: onCheckAgain)
+                    .buttonStyle(.borderedProminent)
+            }
+
         case .ready:
             EmptyView()
         }

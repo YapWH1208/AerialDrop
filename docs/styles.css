@@ -830,6 +830,7 @@ html[data-theme="dark"] .icon-btn .icon--moon {
 .spec {
   padding: 28px 0 36px;
   border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
 }
 
 .spec__name {
@@ -1636,6 +1637,10 @@ html[data-theme="dark"] .icon-btn .icon--moon {
     left: 0;
     right: 0;
     flex-direction: column;
+    flex-wrap: nowrap;
+    max-height: calc(100dvh - 60px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     align-items: stretch;
     gap: 2px;
     padding: 12px 16px 18px;
@@ -1647,6 +1652,10 @@ html[data-theme="dark"] .icon-btn .icon--moon {
 
   .nav__links.is-collapsible.open {
     display: flex;
+  }
+
+  .nav__links.is-collapsible > li {
+    flex-shrink: 0;
   }
 
   .nav__links.is-collapsible .nav__actions {

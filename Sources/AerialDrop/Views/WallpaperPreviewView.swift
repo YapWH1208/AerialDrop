@@ -2,13 +2,11 @@ import SwiftUI
 
 struct WallpaperPreviewView: View {
     let wallpaper: ManagedWallpaper
-    let isActive: Bool
-    let isAlreadySelected: Bool
-    let isSelectionStatusUnknown: Bool
+    let actionAvailability: WallpaperActionAvailability
     let presentationState: WallpaperPresentationState
-    let isWorking: Bool
     let operationLabel: String?
     let onSetWallpaper: () -> Void
+    let onReimport: () -> Void
     let onRename: () -> Void
     let onRemove: () -> Void
     let onReveal: () -> Void
@@ -58,11 +56,16 @@ struct WallpaperPreviewView: View {
 
             Spacer()
 
-            Label(presentationState.statusLabel, systemImage: "info.circle")
-                .font(.callout)
-                .foregroundStyle(presentationStatusColor)
-                .accessibilityLabel("Wallpaper selection")
-                .accessibilityValue(presentationState.accessibilityDescription)
+            if let missing = actionAvailability.missingMediaLabel {
+                Label(missing, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else {
+                Label(presentationState.statusLabel, systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(presentationStatusColor)
+                    .accessibilityLabel("Wallpaper selection")
+                    .accessibilityValue(presentationState.accessibilityDescription)
+            }
 
             Button("Done") { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -71,7 +74,7 @@ struct WallpaperPreviewView: View {
 
     @ViewBuilder
     private var playerArea: some View {
-        if !FileManager.default.fileExists(atPath: wallpaper.videoURL.path) {
+        if !actionAvailability.videoExists {
             ContentUnavailableView {
                 Label("Video Missing", systemImage: "exclamationmark.triangle")
             } description: {
@@ -144,6 +147,7 @@ struct WallpaperPreviewView: View {
             }
 
             Button("Reveal in Finder", systemImage: "folder", action: onReveal)
+                .disabled(!actionAvailability.videoExists)
             Button("Rename…", systemImage: "pencil", action: onRename)
                 .disabled(!actionAvailability.canRename)
                 .help(actionAvailability.renameHelp)
@@ -153,21 +157,18 @@ struct WallpaperPreviewView: View {
 
             Spacer()
 
-            Button(presentationState.activationTitle, systemImage: "desktopcomputer", action: onSetWallpaper)
-                .buttonStyle(.borderedProminent)
-                .disabled(!actionAvailability.canSetAsWallpaper)
-                .help(activationHelp)
+            if let help = actionAvailability.missingMediaHelp {
+                Button("Reimport Video…", systemImage: "square.and.arrow.down", action: onReimport)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(actionAvailability.isWorking)
+                    .help(help)
+            } else {
+                Button(presentationState.activationTitle, systemImage: "desktopcomputer", action: onSetWallpaper)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!actionAvailability.canSetAsWallpaper)
+                    .help(activationHelp)
+            }
         }
-    }
-
-    private var actionAvailability: WallpaperActionAvailability {
-        WallpaperActionAvailability(
-            wallpaper: wallpaper,
-            isActive: isActive,
-            isAlreadySelected: isAlreadySelected,
-            isSelectionStatusUnknown: isSelectionStatusUnknown,
-            isWorking: isWorking
-        )
     }
 
     private var activationHelp: String {

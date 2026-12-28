@@ -253,7 +253,7 @@ struct WallpaperPresentationState: Equatable, Sendable {
 
     var activationTitle: String {
         switch assignment {
-        case .single: "Set as Wallpaper"
+        case .single: selection == .selectedOnSomeTargets ? "Apply Everywhere" : "Set as Wallpaper"
         case .dayNight(let role): "Use \(role.title) only"
         }
     }

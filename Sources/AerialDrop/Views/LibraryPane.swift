@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LibraryPane: View {
     static let sortOrderKey = "librarySortOrder"
+    @Binding var searchText: String
     let onImport: () -> Void
     let onDropVideo: (URL) -> Void
 
@@ -11,7 +12,6 @@ struct LibraryPane: View {
     @State private var selectedIDs: Set<String> = []
     @State private var isDayNightExpanded = false
     @State private var selectionAnchorID: String?
-    @State private var searchText = ""
     @State private var previewWallpaper: ManagedWallpaper?
     @State private var pendingRemoval: ManagedWallpaper?
     @State private var pendingBulkRemoval: [ManagedWallpaper] = []
@@ -41,7 +41,7 @@ struct LibraryPane: View {
         if searchText.isEmpty {
             base = model.wallpapers
         } else {
-            base = model.wallpapers.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
+            base = model.wallpapers.filter { $0.matchesSearch(searchText) }
         }
         return base.sortedForLibrary(sortOrder)
     }
@@ -134,7 +134,7 @@ struct LibraryPane: View {
             Text(removeDialogMessage)
         }
         .confirmationDialog(
-            bulkRemoveDialogTitle,
+            bulkRemovalSummary.dialogTitle(unverified: bulkRemovalRequiresAcknowledgement),
             isPresented: $showingBulkRemoveConfirmation,
             titleVisibility: .visible
         ) {
@@ -144,17 +144,13 @@ struct LibraryPane: View {
                     cancelBulkRemoval()
                     model.openWallpaperSettings()
                 }
-                Button("Remove Anyway", role: .destructive) {
-                    confirmBulkRemoval(allowingUnverifiedSelection: true)
-                }
-            } else {
-                Button("Remove \(pendingBulkRemoval.count) Wallpapers", role: .destructive) {
-                    confirmBulkRemoval()
-                }
+            }
+            Button(bulkRemovalSummary.actionTitle(unverified: bulkRemovalRequiresAcknowledgement), role: .destructive) {
+                confirmBulkRemoval(allowingUnverifiedSelection: bulkRemovalRequiresAcknowledgement)
             }
             Button("Keep Wallpapers", role: .cancel) { cancelBulkRemoval() }
         } message: {
-            Text(bulkRemoveDialogMessage)
+            Text(bulkRemovalSummary.message(unverified: bulkRemovalRequiresAcknowledgement))
         }
         .alert("Rename Wallpaper", isPresented: $showingRenameAlert) {
             TextField("Wallpaper name", text: $renameText)
@@ -169,13 +165,14 @@ struct LibraryPane: View {
         .sheet(item: $previewWallpaper) { wallpaper in
             WallpaperPreviewView(
                 wallpaper: wallpaper,
-                isActive: model.activeAerialAssetIDs.containsAerialID(wallpaper.id),
-                isAlreadySelected: model.isWallpaperAlreadySelected(wallpaper),
-                isSelectionStatusUnknown: model.isSelectionStatusUnknown,
+                actionAvailability: model.wallpaperActionAvailability(for: wallpaper),
                 presentationState: model.wallpaperPresentationState(for: wallpaper),
-                isWorking: model.isWorking,
                 operationLabel: model.operationLabel,
                 onSetWallpaper: { model.setWallpaper(wallpaper) },
+                onReimport: {
+                    previewWallpaper = nil
+                    DispatchQueue.main.async { onImport() }
+                },
                 onRename: {
                     previewWallpaper = nil
                     DispatchQueue.main.async { beginRename(wallpaper) }
@@ -192,15 +189,9 @@ struct LibraryPane: View {
     @ViewBuilder
     private var libraryState: some View {
         switch model.catalogueState {
-        case .loading:
-            CatalogueAccessView(
-                state: model.catalogueState,
-                onOpenSettings: model.openWallpaperSettings,
-                onCheckAgain: { Task { await model.reload() } }
-            )
         case .ready:
             readyLibrary
-        case .unavailable:
+        case .loading, .unavailable, .unreadable, .importUnverified:
             CatalogueAccessView(
                 state: model.catalogueState,
                 onOpenSettings: model.openWallpaperSettings,
@@ -309,7 +300,7 @@ struct LibraryPane: View {
                 selectionAnchorID = nil
             }
             .disabled(model.isWorking)
-            Button("Remove Selected…", role: .destructive) {
+            Button(WallpaperRemovalSummary.menuLabel(count: selectedWallpapers.count), role: .destructive) {
                 requestBulkRemoval()
             }
             .disabled(!canBulkRemove)
@@ -450,13 +441,15 @@ struct LibraryPane: View {
                 // Keep expandable, wrapping content inside the viewport so it
                 // cannot inflate the window's content minimum height.
                 VStack(spacing: 12) {
-                    DayNightWallpaperSection(isExpanded: $isDayNightExpanded)
-
                     if model.wallpapers.isEmpty {
                         emptyLibrary
-                    } else if filteredWallpapers.isEmpty {
+                    }
+
+                    DayNightWallpaperSection(isExpanded: $isDayNightExpanded)
+
+                    if !model.wallpapers.isEmpty && filteredWallpapers.isEmpty {
                         ContentUnavailableView.search(text: searchText)
-                    } else {
+                    } else if !model.wallpapers.isEmpty {
                         wallpaperGrid
                     }
                 }
@@ -481,16 +474,15 @@ struct LibraryPane: View {
     }
 
     private var wallpaperGrid: some View {
-        LazyVGrid(columns: wallpaperColumns, spacing: 20) {
+        let selectionCount = selectedWallpapers.count
+        return LazyVGrid(columns: wallpaperColumns, spacing: 20) {
             ForEach(filteredWallpapers) { wallpaper in
                 WallpaperCard(
                     wallpaper: wallpaper,
                     isSelected: selectedIDs.contains(wallpaper.id),
-                    isActive: model.activeAerialAssetIDs.containsAerialID(wallpaper.id),
-                    isAlreadySelected: model.isWallpaperAlreadySelected(wallpaper),
-                    isSelectionStatusUnknown: model.isSelectionStatusUnknown,
+                    selectionCount: selectionCount,
+                    actionAvailability: model.wallpaperActionAvailability(for: wallpaper),
                     presentationState: model.wallpaperPresentationState(for: wallpaper),
-                    isWorking: model.isWorking,
                     onSelect: {
                         guard !model.isWorking else { return }
                         select(wallpaper)
@@ -499,6 +491,7 @@ struct LibraryPane: View {
                     onDoubleClick: { openPreview(wallpaper) },
                     onPreview: { openPreview(wallpaper) },
                     onSetWallpaper: { model.setWallpaper(wallpaper) },
+                    onReimport: onImport,
                     onRename: { beginRename(wallpaper) },
                     onReveal: { model.revealInFinder(wallpaper) },
                     onRemove: { requestRemoval(wallpaper) },
@@ -614,11 +607,10 @@ struct LibraryPane: View {
     }
 
     private var removeDialogTitle: String {
-        if singleRemovalRequiresAcknowledgement {
-            return "Remove without checking which wallpaper is active?"
-        }
         if let name = pendingRemoval?.title {
-            return "Remove “\(name)”?"
+            return singleRemovalRequiresAcknowledgement
+                ? "Remove “\(name)” without checking which wallpaper is active?"
+                : "Remove “\(name)”?"
         }
         return "Remove this wallpaper?"
     }
@@ -630,17 +622,8 @@ struct LibraryPane: View {
         return "This removes the wallpaper and its copied video and thumbnail files. Your original source video is untouched — import it again to restore it. A catalogue backup is created first."
     }
 
-    private var bulkRemoveDialogTitle: String {
-        bulkRemovalRequiresAcknowledgement
-            ? "Remove without checking which wallpaper is active?"
-            : "Remove \(pendingBulkRemoval.count) wallpapers?"
-    }
-
-    private var bulkRemoveDialogMessage: String {
-        if bulkRemovalRequiresAcknowledgement {
-            return "AerialDrop can’t verify which wallpaper is active. Removing an active wallpaper could leave macOS pointing to missing files. Check again, choose another wallpaper in Wallpaper Settings, or remove the selected wallpapers anyway."
-        }
-        return "This removes the selected wallpapers and their copied video and thumbnail files. Your original source videos are untouched — import them again to restore them. A catalogue backup is created first."
+    private var bulkRemovalSummary: WallpaperRemovalSummary {
+        WallpaperRemovalSummary(pendingBulkRemoval, searchText: searchText)
     }
 
     private var canRename: Bool {

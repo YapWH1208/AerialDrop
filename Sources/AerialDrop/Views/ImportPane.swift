@@ -16,7 +16,7 @@ struct ImportPane: View {
                 switch model.catalogueState {
                 case .ready:
                     importWorkflow(model: model)
-                case .loading, .unavailable:
+                case .loading, .unavailable, .unreadable, .importUnverified:
                     CatalogueAccessView(
                         state: model.catalogueState,
                         onOpenSettings: model.openWallpaperSettings,
@@ -77,9 +77,6 @@ struct ImportPane: View {
                             duplicateTitle: duplicateTitle
                         )
                         .disabled(model.isWorking)
-
-                        ImportActivationView(isEnabled: $setWallpaperAfterImport)
-                            .disabled(model.isWorking)
                     }
 
                     if model.selectedVideo != nil,
@@ -99,6 +96,15 @@ struct ImportPane: View {
             .padding(.horizontal, 28)
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.isSelectedVideoValid, model.importOutcome == nil, !model.isWorking {
+                ImportActivationView(
+                    isEnabled: $setWallpaperAfterImport,
+                    canImport: model.canImport,
+                    onImport: { model.importSelectedVideo(automaticallyActivate: setWallpaperAfterImport) }
+                )
+            }
         }
     }
 
@@ -154,29 +160,44 @@ private enum ImportAccessibilityStatus: Hashable {
     case completion
 }
 
-private struct ImportActivationView: View {
+struct ImportActivationView: View {
     @Binding var isEnabled: Bool
+    let canImport: Bool
+    let onImport: () -> Void
 
-    var body: some View {
-        GroupBox("After Import") {
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle("Set as wallpaper after importing", isOn: $isEnabled)
-
-                Text(description)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
-        }
+    static func actionTitle(activate: Bool) -> String {
+        activate ? "Import & Set Everywhere" : "Import Only"
     }
 
-    private var description: String {
-        if isEnabled {
-            "The new wallpaper will be applied across all Spaces and displays."
-        } else {
-            "The video will be installed without changing your current wallpaper."
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                Toggle(isOn: $isEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Set as wallpaper after importing")
+                        Text(isEnabled ? "Applies to all Spaces and displays." : "Keeps your current wallpaper.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.checkbox)
+                Spacer(minLength: 0)
+
+                Button(Self.actionTitle(activate: isEnabled), action: onImport)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canImport)
+                    .fixedSize()
+                    .help(canImport ? "Import the selected video (⌘↩)" : "Enter a wallpaper name before importing")
+            }
+            .frame(maxWidth: 760)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
         }
+        .frame(maxWidth: .infinity)
+        .background(.bar)
     }
 }
 
@@ -491,6 +512,8 @@ private extension ImportOutcome {
             "Imported and Selected as Wallpaper"
         case .installedOnly:
             "Imported Without Changing Wallpaper"
+        case .recovered:
+            "Import Found in Library"
         case .activationFailed:
             "Imported; Activation Needs Attention"
         case .compatibilityNeedsAttention:
@@ -504,6 +527,8 @@ private extension ImportOutcome {
             "“\(wallpaper.title)” was selected for all Spaces and displays. Check Wallpaper Settings to confirm it appears."
         case .installedOnly:
             "“\(wallpaper.title)” was added to the wallpaper catalogue. Your current wallpaper was not changed."
+        case .recovered:
+            "“\(wallpaper.title)” was saved before verification stopped. Your wallpaper was left unchanged. Open Library to apply it."
         case .activationFailed:
             "“\(wallpaper.title)” was installed, but could not be applied. You can retry from the recovery alert or Library."
         case .compatibilityNeedsAttention:
