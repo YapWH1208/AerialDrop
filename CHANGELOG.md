@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.1.14
+
+- Choose Import Only to keep your current wallpaper or Import & Set Everywhere to change every Space and display.
+- Verify the catalogue entry, video and preview before clearing your import settings. If the catalogue is temporarily unreadable, use Check Import Status without encoding the video again.
+- When quitting during an import, cancel safely during encoding or wait for installation and verification to finish.
+- Reimport a missing video or preview from the Library. If only the preview is missing, the original video stays in the Library.
+- Show the full count when retrying a partial removal, including wallpapers hidden by search.
+
 ## 1.1.13
 
 - Recheck the wallpaper catalogue, selection and media before applying changes to avoid overwriting concurrent edits.

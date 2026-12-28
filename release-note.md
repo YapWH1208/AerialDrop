@@ -26,6 +26,12 @@ the page automatically.
 
 ## Unreleased
 
+## 1.1.14
+
+### Recover interrupted imports
+
+AerialDrop keeps your settings until it verifies the import. If the catalogue is temporarily unreadable, use Check Import Status to verify the result without encoding the video again.
+
 ## 1.1.13
 
 ### Safer wallpaper removal
