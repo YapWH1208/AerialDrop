@@ -195,4 +195,4 @@ Choose **Maintenance → Open Aerial Storage Folder** to find your imports. Befo
 
 ## License
 
-[![MIT license](https://img.shields.io/badge/license-MIT-0D9488)](LICENSE) © Yap Wei Herng
+[![MIT license](https://img.shields.io/badge/license-MIT-0D9488)](LICENSE)
